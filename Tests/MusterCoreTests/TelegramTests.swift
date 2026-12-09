@@ -35,7 +35,7 @@ final class FakeTelegram: @unchecked Sendable {
 @Suite("Telegram")
 struct TelegramAPITests {
     @Test func aTokenIsCheckedBeforeAnythingGoesOut() {
-        #expect(TelegramAPI.looksLikeToken("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"))
+        #expect(TelegramAPI.looksLikeToken("123456789:test-not-a-real-telegram-token"))
         #expect(!TelegramAPI.looksLikeToken("sk-not-a-bot"))
         #expect(!TelegramAPI.looksLikeToken("123:short"))
     }
@@ -46,7 +46,7 @@ struct TelegramAPITests {
 struct TelegramHarnessTests {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     var store: StateStore { StateStore(fileURL: directory.appendingPathComponent("state.json")) }
-    let token = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+    let token = "123456789:test-not-a-real-telegram-token"
 
     @Test func onlyThePairedChatIsAnswered() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }

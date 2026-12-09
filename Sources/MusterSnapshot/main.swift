@@ -1027,7 +1027,7 @@ if arguments.contains("--onboarding") {
 } else if arguments.contains("--chat-apps") {
     let semaphore = DispatchSemaphore(value: 0)
     Task { @MainActor in
-        try? await model.connectTelegram(token: "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", agentID: selected, listen: false)
+        try? await model.connectTelegram(token: "123456789:test-not-a-real-telegram-token", agentID: selected, listen: false)
         try? await model.connectSlack(appToken: "xapp-test-not-a-real-token", botToken: "xoxb-test-not-a-real-token", agentID: selected, listen: false)
         semaphore.signal()
     }

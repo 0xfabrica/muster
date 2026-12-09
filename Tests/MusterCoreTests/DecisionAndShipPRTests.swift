@@ -286,7 +286,7 @@ struct DecisionAndShipPRTests {
             telegramFetch: { try await telegram.fetch($0) }
         )
         let agent = try #require(model.agents.first)
-        try await model.connectTelegram(token: "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", agentID: agent.id, listen: false)
+        try await model.connectTelegram(token: "123456789:test-not-a-real-telegram-token", agentID: agent.id, listen: false)
         telegram.message("/start \(model.telegramPairingCode!)", chat: 42)
         try await model.pollTelegram(wait: 0)
 

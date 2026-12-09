@@ -24,9 +24,7 @@
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-<!-- LAUNCH VIDEO: drag the .mp4 into this README in GitHub's web editor, then replace this
-     comment with the https://github.com/user-attachments/assets/… link it gives, on a line of
-     its own. GitHub plays that link inline. -->
+https://github.com/user-attachments/assets/9961b0f9-9876-447d-a58e-c6c871666c64
 
 ![Fleet edits Retry.swift in a real project: a search, the diff, the git diff and a short report](docs/screenshots/code.png)
 

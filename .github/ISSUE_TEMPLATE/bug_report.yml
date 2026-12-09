@@ -1,0 +1,50 @@
+name: Bug report
+description: Something in Muster does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Leave out API keys, tokens, passwords and private conversations.
+        A security problem goes to the Security tab instead (see SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a teammate on …
+        2. Send …
+        3. See …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Muster version or commit
+      placeholder: 0.1.0, or the commit you built
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: macOS 26.2
+    validations:
+      required: true
+  - type: input
+    id: brain
+    attributes:
+      label: Brain (provider and model), if it matters
+      placeholder: Anthropic · claude-sonnet-5-5
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or logs
+      description: Drag images here. Redact anything private first.

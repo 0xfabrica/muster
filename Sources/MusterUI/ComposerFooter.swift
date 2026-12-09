@@ -1,0 +1,181 @@
+import MusterCore
+import SwiftUI
+
+/// Under the message field, lined up with its edges: where the teammate works on the left; how
+/// hard it thinks and how freely it acts on the right. The things a person changes mid-task, at
+/// hand where they write.
+struct ComposerFooter: View {
+    @Environment(AppModel.self) private var model
+    let agent: Agent
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ProjectMenu(agent: agent) { hovering in
+                FooterLabel(symbol: "folder", title: agent.projectURL?.lastPathComponent ?? "Work in a folder", hovering: hovering)
+            }
+            Spacer(minLength: 8)
+            if model.provider(agent.providerID)?.takesReasoningEffort == true {
+                EffortMenu(agent: agent)
+            }
+            PermissionsMenu(agent: agent)
+            if LocalBrain(providerID: agent.providerID)?.requiresFullAccess == true {
+                InfoTip(title: BrainAccessCopy.title, text: BrainAccessCopy.explanation)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 24)
+    }
+}
+
+/// A word and a glyph under the message field: quiet until the pointer is on it.
+private struct FooterLabel: View {
+    let symbol: String
+    let title: String
+    var detail: String?
+    let hovering: Bool
+    var chevron = true
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol).font(Theme.Glyph.footerMenu)
+            Text(title)
+            if let detail { Text(detail).foregroundStyle(Theme.tertiary) }
+            if chevron { Image(systemName: "chevron.down").font(Theme.Glyph.menuChevron) }
+        }
+        .font(Theme.footerMenu)
+        .foregroundStyle(hovering ? Theme.text : Theme.secondary)
+        .padding(.horizontal, 7)
+        .frame(height: 22)
+        .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .contentShape(Rectangle())
+    }
+}
+
+/// How hard the teammate thinks before it answers, on brains that let the person choose.
+private struct EffortMenu: View {
+    @Environment(AppModel.self) private var model
+    let agent: Agent
+    @State private var hovering = false
+
+    var body: some View {
+        Menu {
+            Section("Reasoning · \(ModelName.display(agent.model))") {
+                ForEach(ReasoningEffort.allCases, id: \.self) { effort in
+                    Toggle(isOn: Binding(get: { agent.reasoningEffort == effort }, set: { _ in
+                        var changed = agent
+                        changed.reasoningEffort = effort
+                        model.updateAgent(changed)
+                    })) {
+                        Text(effort.title)
+                        Text(Self.detail(effort))
+                    }
+                }
+            }
+        } label: {
+            FooterLabel(symbol: "brain", title: "Thinking", detail: agent.reasoningEffort.title, hovering: hovering)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .animation(Theme.quick, value: hovering)
+        .clickable()
+        .help("How hard \(agent.name) thinks before it answers")
+    }
+
+    static func detail(_ effort: ReasoningEffort) -> String {
+        switch effort {
+        case .automatic: "The model decides"
+        case .low: "Quick answers"
+        case .medium: "Balanced"
+        case .high: "Thinks longest, for hard problems"
+        }
+    }
+}
+
+/// Under the message field: how freely this teammate works. Ask first, every read waits for the
+/// person; Auto, it reads the web on its own; Full access asks nothing and runs commands with the
+/// Mac's own permissions. Holding its work before it passes it on sits here too.
+private struct PermissionsMenu: View {
+    @Environment(AppModel.self) private var model
+    let agent: Agent
+    @State private var hovering = false
+    @State private var confirmingFullAccess = false
+
+    private func set(_ change: (inout Agent) -> Void) {
+        var changed = agent
+        change(&changed)
+        model.updateAgent(changed)
+    }
+
+    /// Claude Code is the one brain that only runs with full access (ADR 0034).
+    private var locked: Bool { LocalBrain(providerID: agent.providerID)?.requiresFullAccess == true }
+
+    var body: some View {
+        Menu {
+            Section("Permissions · \(agent.name)") {
+                if locked {
+                    Toggle(isOn: .constant(true)) {
+                        Text("Full access")
+                        Text("Required by Claude Code")
+                    }
+                    .disabled(true)
+                } else {
+                    Toggle(isOn: Binding(get: { !agent.trustsWeb && !agent.fullAccess }, set: { _ in set { $0.trustsWeb = false; $0.fullAccess = false } })) {
+                        Text("Ask first")
+                        Text("Every page and command waits for you")
+                    }
+                    Toggle(isOn: Binding(get: { agent.trustsWeb && !agent.fullAccess }, set: { _ in set { $0.trustsWeb = true; $0.fullAccess = false } })) {
+                        Text("Auto")
+                        Text("Reads the web on its own; commands ask")
+                    }
+                    Toggle(isOn: Binding(get: { agent.fullAccess }, set: { on in
+                        if on && !agent.fullAccess {
+                            confirmingFullAccess = true
+                        } else if !on {
+                            set { $0.trustsWeb = false; $0.fullAccess = false }
+                        }
+                    })) {
+                        Text("Full access")
+                        Text("Runs commands too, anywhere on this Mac")
+                    }
+                }
+            }
+            Section {
+                Toggle(isOn: Binding(get: { agent.holdsWork }, set: { on in set { $0.holdsWork = on } })) {
+                    Text("Hold work for my OK")
+                    Text("Before it passes work to another teammate")
+                }
+            } footer: {
+                Text(locked
+                     ? BrainAccessCopy.summary
+                     : agent.fullAccess
+                         ? "Its commands run anywhere on this Mac. Muster's own sends, posts and connector changes still ask."
+                         : "Commands, changes and anything that leaves your Mac ask.")
+            }
+        } label: {
+            FooterLabel(
+                symbol: locked || agent.fullAccess ? "bolt.shield" : agent.trustsWeb ? "checkmark.shield" : "hand.raised",
+                title: locked || agent.fullAccess ? "Full access" : agent.trustsWeb ? "Auto" : "Ask first",
+                detail: agent.holdsWork ? "· Holds work" : nil,
+                hovering: hovering
+            )
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .confirmationDialog("Turn on full access for \(agent.name)?", isPresented: $confirmingFullAccess, titleVisibility: .visible) {
+            Button("Turn On Full Access", role: .destructive) {
+                set { $0.trustsWeb = true; $0.fullAccess = true }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Its commands run with your permissions, anywhere on this Mac, with no approval and no sandbox. A page it reads can make it act. Muster's own sends, posts and connector changes still ask.")
+        }
+        .onHover { hovering = $0 }
+        .clickable()
+        .help(locked ? BrainAccessCopy.title : "What \(agent.name) may do without asking")
+    }
+}

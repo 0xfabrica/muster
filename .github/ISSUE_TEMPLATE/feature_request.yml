@@ -1,0 +1,23 @@
+name: Idea
+description: Something Muster could do, or do better.
+labels: [idea]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The job, in your own words, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you picture it working. If another product does it well, describe the idea; Muster designs its own (see CONTRIBUTING.md, the clean-room rule).
+    validations:
+      required: true
+  - type: textarea
+    id: fence
+    attributes:
+      label: Anything it would do outside the Mac
+      description: Sending, posting, paying or deleting always waits for the person's yes. Say where that applies.

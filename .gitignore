@@ -1,0 +1,22 @@
+# Third-party research: studied, never committed (clean room)
+teardown/
+
+# Local build products and editor state
+build/
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcodeproj/
+.DS_Store
+
+# Local working notes and editor settings
+notes/
+.scratch/
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# Agent skills each contributor installs for themselves (see AGENTS.md ▸ Skills)
+.agents/
+.claude/skills/
+skills-lock.json

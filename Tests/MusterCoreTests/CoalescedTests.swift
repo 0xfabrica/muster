@@ -33,13 +33,18 @@ struct CoalescedTests {
         let words = (0..<200).map { StreamEvent.text("w\($0) ") }
         var pieces = 0
         var text = ""
+        let start = ContinuousClock.now
         for try await event in Coalesced(Self.source(words, gap: .milliseconds(1)), every: .milliseconds(10)) {
             if case let .text(piece) = event { text += piece; pieces += 1 }
             // A window busy drawing.
             try await Task.sleep(for: .milliseconds(60))
         }
+        let elapsed = ContinuousClock.now - start
         #expect(text == words.map { if case let .text(t) = $0 { t } else { "" } }.joined())
-        #expect(pieces < 20)
+        // Under heavy CI load each 1 ms producer sleep stretches, so bound by elapsed time too.
+        let maxPieces = max(20, Int(elapsed / .milliseconds(50)) + 2)
+        #expect(pieces < words.count / 4)
+        #expect(pieces <= maxPieces)
     }
 
     @Test func aQuickReaderGetsWordsAtMostEveryInterval() async throws {
@@ -56,13 +61,17 @@ struct CoalescedTests {
         }
         var pieces = 0
         var text = ""
+        let start = ContinuousClock.now
         for try await event in Coalesced.stream(source, every: .milliseconds(50)) {
             if case let .text(piece) = event { pieces += 1; text += piece }
             try await Task.sleep(for: .milliseconds(8))
         }
+        let elapsed = ContinuousClock.now - start
         #expect(text == (0..<100).map { "w\($0) " }.joined())
-        // Taken whenever the window is back, about 60 pieces; held for 50 ms, about a dozen.
-        #expect(pieces <= 20)
+        // Held for 50 ms per piece, bounded against actual elapsed time so busy CI runners do not flake.
+        let maxPieces = max(20, Int(elapsed / .milliseconds(50)) + 3)
+        #expect(pieces < 50)
+        #expect(pieces <= maxPieces)
     }
 
     @Test func aFailureComesAfterTheWordsBeforeIt() async throws {

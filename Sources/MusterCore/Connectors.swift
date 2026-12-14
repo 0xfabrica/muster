@@ -417,7 +417,7 @@ public enum ConnectorTools {
 // MARK: - The catalog
 
 public enum ConnectorCategory: String, CaseIterable, Codable, Sendable {
-    case productivity, communication, sales, research, design, developer, marketing, automation, files
+    case productivity, communication, sales, research, design, developer, marketing, automation, files, health
 
     public var title: String {
         switch self {
@@ -430,6 +430,7 @@ public enum ConnectorCategory: String, CaseIterable, Codable, Sendable {
         case .marketing: "Marketing"
         case .automation: "Automation"
         case .files: "Files"
+        case .health: "Health and fitness"
         }
     }
 }
@@ -887,6 +888,34 @@ public enum ConnectorCatalog {
             symbol: "books.vertical",
             transport: .stdio(command: "npx", arguments: ["-y", "@upstash/context7-mcp@4.4.2"]),
             note: "Needs no account for light use."
+        ),
+        ConnectorTemplate(
+            id: "strava",
+            name: "Strava",
+            summary: "Runs, rides, workouts, training stats, segments and routes.",
+            category: .health,
+            symbol: "figure.run",
+            transport: .stdio(command: "npx", arguments: ["-y", "@r-huijts/strava-mcp-server@1.5.0"]),
+            fields: [
+                ConnectorField(
+                    id: "STRAVA_CLIENT_ID", kind: .environment, label: "Client ID",
+                    hint: "From strava.com/settings/api."
+                ),
+                ConnectorField(
+                    id: "STRAVA_CLIENT_SECRET", kind: .environment, label: "Client secret",
+                    hint: "From your Strava API application settings."
+                ),
+                ConnectorField(
+                    id: "STRAVA_ACCESS_TOKEN", kind: .environment, label: "Access token",
+                    hint: "Your Strava OAuth access token."
+                ),
+                ConnectorField(
+                    id: "STRAVA_REFRESH_TOKEN", kind: .environment, label: "Refresh token",
+                    hint: "Used to renew the access token automatically when it expires."
+                ),
+            ],
+            note: "A community server using your own Strava API app. Credentials stay in your Keychain.",
+            brand: "strava"
         ),
     ]
 

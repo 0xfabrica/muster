@@ -37,6 +37,7 @@ SF Symbol. The licences' full text is in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY
 | `shopify` | SVGL `shopify.svg` at `f9b726cee1d1` (MIT) | `86e19afda708cead` |
 | `slack` | SVGL `slack.svg` at `f9b726cee1d1` (MIT) | `29734796b3a85f9d` |
 | `square` | Simple Icons 16.36.0 (CC0), brand hex #3E4348 as the fill | — |
+| `strava` | Simple Icons 16.36.0 (CC0), brand hex #FC4C02 as the fill | — |
 | `stripe` | SVGL `stripe.svg` at `f9b726cee1d1` (MIT) | `d1dd829f330c3c17` |
 | `supabase` | SVGL `supabase.svg` at `f9b726cee1d1` (MIT) | `1f9387ffd2d8bea4` |
 | `vercel` | SVGL `vercel.svg` at `f9b726cee1d1` (MIT) | `565f40e56abbd9c9` |

@@ -291,6 +291,19 @@ struct ConnectorCatalogTests {
         #expect(firecrawlAPI?.signIn == false)
         #expect(firecrawlAPI?.transport == .http(url: URL(string: "https://mcp.firecrawl.dev/v2/mcp")!))
         #expect(firecrawlAPI?.fields.map(\.id) == ["Authorization"] && firecrawlAPI?.fields.first?.bearer == true)
+        let strava = ConnectorCatalog.template(id: "strava")
+        #expect(strava?.category == .health)
+        #expect(strava?.brand == "strava")
+        #expect(strava?.signIn == false)
+        #expect(strava?.fields.map(\.id) == [
+            "STRAVA_CLIENT_ID",
+            "STRAVA_CLIENT_SECRET",
+            "STRAVA_ACCESS_TOKEN",
+            "STRAVA_REFRESH_TOKEN",
+        ])
+        #expect(ConnectorCatalog.search("strava").map(\.id) == ["strava"])
+        #expect(ConnectorCatalog.search("fitness").map(\.id) == ["strava"])
+        #expect(ConnectorCatalog.templates(in: .health).map(\.id) == ["strava"])
         // Sign-in entries are hosted https servers that ask for no values.
         for template in ConnectorCatalog.templates where template.signIn {
             guard case let .http(url) = template.transport else { Issue.record("\(template.id) is not https"); continue }

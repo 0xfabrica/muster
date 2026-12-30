@@ -131,6 +131,10 @@ struct FullLiveDriveAuditTests {
         model.makeLiveListener = { rig.listener }
         model.liveAppLauncher = rig.launcher
         model.liveDriveSink = rig.sink
+        // The captured display belongs to the fake Safari session. AppKit windows opened by
+        // other tests must not cover it. The self-protection tests supply their own windows.
+        model.isOwnWindow = { _, _ in false }
+        model.hasOwnKeyWindow = { false }
         model.liveScreenCapturer = rig.capturer
         model.startLive(for: rig.lead, desktopMode: .drive, permissions: LivePermissions(
             allowLiveVisionFrames: vision, allowFullLiveDrive: true, allowLiveCameraFrames: camera,
@@ -686,8 +690,8 @@ struct FullLiveDriveAuditTests {
     @Test func armedClickLandsWhereTheSameDriveClickWould() async throws {
         let rig = try await rig(vision: true, external: true)
         _ = await tool(rig, "capture_screen_frame", "{}")
-        _ = await tool(rig, "drive_click", #"{"x":100,"y":100}"#)
-        #expect(rig.sink.posted.contains(.mouseDown(x: 200, y: 200)))
+        let click = await tool(rig, "drive_click", #"{"x":100,"y":100}"#)
+        #expect(rig.sink.posted.contains(.mouseDown(x: 200, y: 200)), "\(click.text)")
         _ = await tool(rig, "arm_trigger_action", #"{"trigger":"finger_snap","title":"Play","action":"click","x":100,"y":100}"#)
         guard case let .driveSequence(events, _) = rig.model.liveSession?.armedAction?.payload else {
             Issue.record("not armed")
@@ -743,8 +747,8 @@ struct FullLiveDriveAuditTests {
         _ = await tool(rig, "drive_click", #"{"x":500,"y":500,"coord_space":"normalized_1000"}"#)
         #expect(rig.sink.posted.isEmpty)
         _ = await tool(rig, "capture_screen_frame", "{}")
-        _ = await tool(rig, "drive_click", #"{"x":100,"y":100}"#)
-        #expect(rig.sink.posted.contains(.mouseDown(x: 200, y: 200)))
+        let click = await tool(rig, "drive_click", #"{"x":100,"y":100}"#)
+        #expect(rig.sink.posted.contains(.mouseDown(x: 200, y: 200)), "\(click.text)")
         rig.model.stopLive()
     }
 
@@ -757,8 +761,8 @@ struct FullLiveDriveAuditTests {
             jpegData: Self.jpeg, frameHash: "other", width: 1_024, height: 640,
             displayFrame: DesktopRect(x: 5_000, y: 0, width: 2_048, height: 1_280)
         ))
-        _ = await tool(rig, "drive_click", #"{"x":100,"y":100}"#)
-        #expect(rig.sink.posted.contains(.mouseDown(x: 200, y: 200)))
+        let click = await tool(rig, "drive_click", #"{"x":100,"y":100}"#)
+        #expect(rig.sink.posted.contains(.mouseDown(x: 200, y: 200)), "\(click.text)")
         rig.model.stopLive()
     }
 

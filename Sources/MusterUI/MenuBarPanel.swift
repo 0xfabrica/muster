@@ -38,7 +38,7 @@ public struct MenuBarPanel: View {
                     .foregroundStyle(Theme.text)
                 Spacer()
                 if model.workingCount > 0 {
-                    Button("Stop all") { model.stopAllWorking() }
+                    Button("Stop All") { model.stopAllWorking() }
                         .buttonStyle(.pill)
                         .help("Stop every working teammate and room (⌥⌘.)")
                 } else {
@@ -151,7 +151,7 @@ private struct MenuBarRow: View {
                         }
                         Text(detail)
                             .font(Theme.rowDetail)
-                            .foregroundStyle(waiting ? Theme.tint(.amber) : working ? Theme.tint(agent.tint) : Theme.secondary)
+                            .foregroundStyle(working ? Theme.tint(agent.tint) : Theme.secondary)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 6)
@@ -167,7 +167,7 @@ private struct MenuBarRow: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
-                .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Theme.hover.shown(when: hovering), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
@@ -230,7 +230,7 @@ private struct MenuBarAction: View {
             }
             .padding(.horizontal, 8)
             .frame(height: 28)
-            .background(hovering ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(Color.accentColor.shown(when: hovering), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

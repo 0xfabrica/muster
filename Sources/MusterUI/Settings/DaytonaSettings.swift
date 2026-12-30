@@ -65,7 +65,7 @@ struct DaytonaSettings: View {
     private var projectSection: some View {
         SettingsLabeledGroup(
             "Daytona project",
-            detail: "In Daytona Dashboard → Project API keys → Create API Key (Full Access or Sandboxes). Keys start with dtn_ and stay in macOS Keychain; cloud computers belong to one teammate and never replace its local Workspace."
+            detail: "Computers in the cloud, each for one teammate, beside its folder on this Mac. The key stays in your Keychain."
         ) {
             HStack(spacing: 12) {
                 Image(systemName: model.hasDaytonaAPIKey ? "cloud.fill" : "cloud")
@@ -74,7 +74,7 @@ struct DaytonaSettings: View {
                     .frame(width: 32, height: 32)
                     .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(connected ? "Connected to Daytona" : model.hasDaytonaAPIKey ? "Project key saved" : "Daytona API key")
+                    Text(connected ? "Connected to Daytona" : model.hasDaytonaAPIKey ? "Key saved" : "Daytona API key")
                         .font(Theme.settingTitle)
                         .foregroundStyle(Theme.text)
                     HStack(spacing: 6) {
@@ -93,7 +93,7 @@ struct DaytonaSettings: View {
                     .foregroundStyle(connected ? Theme.tint(.sage) : problem != nil ? Theme.danger : Theme.secondary)
                 }
                 Spacer(minLength: 8)
-                Button(loading ? "Loading…" : "Load catalog") { loadCatalog() }
+                Button(loading ? "Checking…" : "Check Key") { loadCatalog() }
                     .buttonStyle(SecondaryButtonStyle())
                     .disabled(loading || !model.hasDaytonaAPIKey)
             }
@@ -105,7 +105,7 @@ struct DaytonaSettings: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     SecureField(
-                        model.hasDaytonaAPIKey ? "Saved in Keychain — paste a new key to replace it" : "Paste your Daytona v2 project API key",
+                        model.hasDaytonaAPIKey ? "Paste a new key to replace the saved one" : "Project API key, starts with dtn_",
                         text: $key
                     )
                     .textFieldStyle(.plain)
@@ -133,12 +133,14 @@ struct DaytonaSettings: View {
                     .buttonStyle(.textLink)
 
                     if model.hasDaytonaAPIKey {
-                        Button("Remove key", role: .destructive) {
-                            model.removeDaytonaAPIKey()
-                            key = ""
-                            catalog = nil
-                            connected = false
-                            problem = nil
+                        Button("Remove Key…", role: .destructive) {
+                            Removal.key(for: "Daytona") {
+                                model.removeDaytonaAPIKey()
+                                key = ""
+                                catalog = nil
+                                connected = false
+                                problem = nil
+                            }.ask()
                         }
                         .buttonStyle(.quiet)
                         .font(Theme.control)
@@ -159,7 +161,7 @@ struct DaytonaSettings: View {
                         .foregroundStyle(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text("Use the Project API keys tab (not Organization API keys). Full Access or Sandboxes permissions include sandbox access.")
+                    Text("In Daytona, open Project API keys, not Organization, and allow Full Access or Sandboxes.")
                         .font(Theme.smallDetail)
                         .foregroundStyle(Theme.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -176,13 +178,13 @@ struct DaytonaSettings: View {
     }
 
     private var statusSummary: String {
-        if loading { return "Loading catalog…" }
+        if loading { return "Checking the key…" }
         if connected {
             let count = model.daytonaComputers.count
-            return count == 0 ? "Catalog loaded" : count == 1 ? "Catalog loaded · 1 active computer" : "Catalog loaded · \(count) active computers"
+            return count == 0 ? "No active computers" : count == 1 ? "1 active computer" : "\(count) active computers"
         }
         if let problem { return problem }
-        return model.hasDaytonaAPIKey ? "Key saved in Keychain" : "No key yet"
+        return model.hasDaytonaAPIKey ? "In your Keychain, not checked yet" : "No key yet"
     }
 
     // MARK: - Active computers
@@ -250,7 +252,7 @@ struct DaytonaSettings: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 12)
-                Button(allEnabled ? "Disable all" : "Enable all") {
+                Button(allEnabled ? "Disable all" : "Enable All") {
                     let target = !allEnabled
                     for agent in model.agents where agent.daytonaEnabled != target {
                         var changed = agent

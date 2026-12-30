@@ -6,65 +6,112 @@ struct TeammatesPane: View {
     let query: String
     @Binding var open: TeammateTemplate.ID?
     let onAdded: () -> Void
-    /// The category chip picked above the grid; nil shows every section.
+    /// The category chip picked above the grid; nil shows Featured and every section.
     @State private var category: String?
+    @State private var expandedCategories: Set<String> = []
+    @State private var buildingCrew = false
 
     var body: some View {
-        if let id = open, let template = TeammateCatalog.template(id: id) {
-            TemplateDetail(template: template, onBack: { open = nil }, onAdd: { add(template) })
-        } else {
-            grid
+        Group {
+            if let id = open, let template = TeammateCatalog.template(id: id) {
+                TemplateDetail(template: template, onBack: { open = nil }, onAdd: { add(template) })
+            } else {
+                grid
+            }
+        }
+        .sheet(isPresented: $buildingCrew) {
+            CustomCrewSheet { name, ids in
+                model.addCustomCrew(name: name, templateIDs: ids)
+                onAdded()
+            }
         }
     }
 
     private var grid: some View {
         let templates = TeammateCatalog.search(query)
         let categories = TeammateCatalog.categories.filter { name in templates.contains { $0.category == name } }
-        let visibleCategories = categories.filter { category == nil || $0 == category }
+        let isBrowsingAll = query.trimmingCharacters(in: .whitespaces).isEmpty && category == nil
+        let visibleCategories = category == "Crews" ? [] : categories.filter { category == nil || $0 == category }
         return TileGrid {
             if categories.count > 1 {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         CategoryChip(title: "All", isOn: category == nil) { category = nil }
+                        CategoryChip(title: "Crews", isOn: category == "Crews") {
+                            category = category == "Crews" ? nil : "Crews"
+                        }
                         ForEach(categories, id: \.self) { name in
-                            CategoryChip(title: name, isOn: category == name) { category = category == name ? nil : name }
+                            CategoryChip(title: name, isOn: category == name) {
+                                category = category == name ? nil : name
+                            }
                         }
                     }
                 }
                 .scrollIndicators(.never)
             }
-            // A few to start with, before the sections; only while browsing everything.
-            if query.trimmingCharacters(in: .whitespaces).isEmpty, category == nil {
-                CodeReviewCrewBanner {
-                    model.createCodeReviewCrew()
-                    onAdded()
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Start here")
-                        .font(Theme.title)
-                        .foregroundStyle(Theme.text)
-                    HStack(alignment: .top, spacing: 16) {
-                        ForEach(TeammateCatalog.featured.compactMap { id in templates.first { $0.id == id } }) { template in
-                            FeaturedCard(template: template, onOpen: { open = template.id }) { add(template) }
+
+            // Hero gallery first: four big showcase cards with tinted character backdrops.
+            if isBrowsingAll {
+                let featured = TeammateCatalog.featured.compactMap { id in templates.first { $0.id == id } }
+                if !featured.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Featured")
+                            .font(Theme.title)
+                            .foregroundStyle(Theme.text)
+                        LazyVGrid(
+                            columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: 4),
+                            alignment: .leading, spacing: 14
+                        ) {
+                            ForEach(featured) { template in
+                                FeaturedCard(template: template, onOpen: { open = template.id }) { add(template) }
+                            }
                         }
                     }
                 }
             }
+
             ForEach(visibleCategories, id: \.self) { name in
-                let sectionTemplates = templates.filter { $0.category == name }
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(name)
-                        .font(Theme.title)
-                        .foregroundStyle(Theme.text)
+                let allInSection = templates.filter { $0.category == name }
+                let collapsed = isBrowsingAll && !expandedCategories.contains(name) && allInSection.count > 4
+                let shown = collapsed ? Array(allInSection.prefix(4)) : allInSection
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .firstTextBaseline) {
+                        HStack(spacing: 7) {
+                            Text(name)
+                                .font(Theme.title)
+                                .foregroundStyle(Theme.text)
+                            Text("\(allInSection.count)")
+                                .font(Theme.rowDetail.monospacedDigit())
+                                .foregroundStyle(Theme.tertiary)
+                        }
+                        Spacer()
+                        if isBrowsingAll, allInSection.count > 4 {
+                            Button(collapsed ? "View all" : "Show less") {
+                                if collapsed { expandedCategories.insert(name) } else { expandedCategories.remove(name) }
+                            }
+                            .buttonStyle(TextLinkStyle(color: Theme.secondary))
+                            .font(Theme.control)
+                        }
+                    }
                     LazyVGrid(
-                        columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: 3),
-                        alignment: .leading, spacing: 16
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 18, alignment: .top), count: 2),
+                        alignment: .leading, spacing: 12
                     ) {
-                        ForEach(sectionTemplates) { template in
+                        ForEach(shown) { template in
                             TemplateCard(template: template, onOpen: { open = template.id }) { add(template) }
                         }
                     }
                 }
+            }
+
+            if isBrowsingAll || category == "Crews" {
+                CrewPacksSection(
+                    onAddCrew: { crew in
+                        model.addCrew(from: crew)
+                        onAdded()
+                    },
+                    onBuildCustom: { buildingCrew = true }
+                )
             }
 
             if templates.isEmpty {
@@ -74,80 +121,16 @@ struct TeammatesPane: View {
             }
 
             GridSection("From elsewhere") {
-                ImportTile { TeammateSharing.importTeammates(into: model) }
+                ImportTile { model.importingCrew = true }
             }
         }
         .onChange(of: query) { category = nil }
     }
 
     private func add(_ template: TeammateTemplate) {
-        model.addAgent(from: template)
+        let added = model.addAgent(from: template)
+        model.greetNewTeammate(added.id)
         onAdded()
-    }
-}
-
-/// One-click starter pack that spins up a 3-model Code Review Room (Architect, Reviewer, Security).
-private struct CodeReviewCrewBanner: View {
-    let onCreate: () -> Void
-    @State private var hovering = false
-
-    private var previewAgents: [Agent] {
-        [
-            Agent(id: TeammatePreviewID.id(for: "crew-arch"), name: "Architect", providerID: TeammatePreviewID.provider, model: "", tint: .sky, look: .bloom),
-            Agent(id: TeammatePreviewID.id(for: "crew-rev"), name: "Reviewer", providerID: TeammatePreviewID.provider, model: "", tint: .sage, look: .pebble),
-            Agent(id: TeammatePreviewID.id(for: "crew-sec"), name: "Security", providerID: TeammatePreviewID.provider, model: "", tint: .coral, look: .star),
-        ]
-    }
-
-    var body: some View {
-        HStack(spacing: 14) {
-            HStack(spacing: -8) {
-                ForEach(previewAgents) { agent in
-                    AgentAvatar(agent: agent, size: 34, gaze: .zero)
-                }
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text("Code Review Crew")
-                        .font(Theme.bodyEmphasis)
-                        .foregroundStyle(Theme.text)
-                    Text("3 teammates + Room")
-                        .font(Theme.tag)
-                        .foregroundStyle(Theme.secondary)
-                        .padding(.horizontal, 6)
-                        .frame(height: 17)
-                        .background(Theme.canvas, in: Capsule())
-                }
-                Text("Architect, Reviewer, and Security in one Room. Pick any project folder for parallel multi-model PR reviews.")
-                    .font(Theme.rowDetail)
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 12)
-            Button("Create Code Room", action: onCreate)
-                .buttonStyle(PrimaryButtonStyle())
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .background(hovering ? Theme.hover : Theme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1))
-        .onHover { hovering = $0 }
-        .animation(Theme.quick, value: hovering)
-    }
-}
-
-/// Stable placeholder IDs so template cards do not rebuild avatars with fresh UUIDs on every redraw.
-private enum TeammatePreviewID {
-    static let provider = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
-    static func id(for templateID: String) -> UUID {
-        var bytes = [UInt8](repeating: 0, count: 16)
-        for (index, byte) in templateID.utf8.enumerated() {
-            bytes[index % 16] ^= byte &+ UInt8(truncatingIfNeeded: index &* 31)
-        }
-        return UUID(uuid: (
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
-        ))
     }
 }
 
@@ -164,11 +147,12 @@ private struct CategoryChip: View {
                 .foregroundStyle(isOn ? Theme.text : Theme.secondary)
                 .padding(.horizontal, 12)
                 .frame(minHeight: 28)
-                .background(isOn ? Theme.selected : .clear, in: Capsule())
-                .overlay(Capsule().strokeBorder(isOn ? .clear : Theme.hairlineStrong, lineWidth: 1))
+                .background(Theme.selected.shown(when: isOn), in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.hairlineStrong.shown(when: !isOn), lineWidth: 1))
                 .contentShape(Capsule())
         }
         .buttonStyle(PressableStyle())
+        .clickable()
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
@@ -200,8 +184,9 @@ private struct TemplateDetail: View {
         var parts: [String] = []
         if taught.instructions { parts.append("its instructions") }
         if taught.connectors > 0 { parts.append(taught.connectors == 1 ? "1 connector" : "\(taught.connectors) connectors") }
+        if taught.skills > 0 { parts.append(taught.skills == 1 ? "1 skill" : "\(taught.skills) skills") }
         if taught.routines > 0 { parts.append(taught.routines == 1 ? "1 routine, paused" : "\(taught.routines) routines, paused") }
-        taughtNote = "\(agent.name) now has " + ListFormatter.localizedString(byJoining: parts) + "."
+        taughtNote = "\(agent.name) now has " + parts.inWords + "."
     }
 
     var body: some View {
@@ -279,6 +264,16 @@ private struct TemplateDetail: View {
                             DetailRow(symbol: "clock", title: routine.title, detail: "\(routine.schedule.summary) · \(routine.instructions)")
                         }
                         DetailNote("Added paused, since routines spend your key. Switch them on from its panel.")
+                    }
+                }
+
+                let templateSkills = template.skills.compactMap(SkillCatalog.template(id:))
+                if !templateSkills.isEmpty {
+                    DetailSection("Skills") {
+                        ForEach(templateSkills) { skill in
+                            DetailRow(symbol: skill.symbol, title: skill.name, detail: skill.summary)
+                        }
+                        DetailNote("Installed and switched on for this teammate automatically; loaded on demand when a task matches.")
                     }
                 }
 
@@ -383,9 +378,10 @@ private func brings(_ template: TeammateTemplate) -> String {
     return parts.isEmpty ? "Ready as it is" : parts.joined(separator: " · ")
 }
 
-/// A larger card for the teammates the library suggests first: the character big, a wash of its
-/// color behind it, the job in a line, and what it brings.
+/// A showcase card for featured teammates: a rich tinted backdrop behind the character, then
+/// its name, role and quick Add button on a crisp concentric tile.
 private struct FeaturedCard: View {
+    @Environment(\.colorScheme) private var scheme
     let template: TeammateTemplate
     let onOpen: () -> Void
     let onAdd: () -> Void
@@ -400,41 +396,56 @@ private struct FeaturedCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let tint = Theme.tint(template.tint)
+        VStack(alignment: .leading, spacing: 10) {
             ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Theme.tint(template.tint).opacity(0.14))
-                AgentAvatar(agent: preview, size: 76)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                tint.opacity(scheme == .dark ? 0.34 : 0.24),
+                                tint.opacity(scheme == .dark ? 0.12 : 0.08),
+                            ],
+                            center: .center,
+                            startRadius: 8,
+                            endRadius: 110
+                        )
+                    )
+                AgentAvatar(agent: preview, size: 70)
             }
-            .frame(height: 112)
-            .gazeBlock()
+            .frame(height: 118)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(template.name)
-                    .font(Theme.bodyEmphasis)
-                    .foregroundStyle(Theme.text)
-                Text(template.role)
-                    .font(Theme.rowDetail)
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
-            }
-            HStack {
-                Text(brings(template))
-                    .font(Theme.chip)
-                    .foregroundStyle(Theme.tertiary)
-                Spacer()
+            HStack(alignment: .center, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(template.name)
+                        .font(Theme.bodyEmphasis)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
+                    Text(template.role)
+                        .font(Theme.smallDetail)
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 2)
                 Button(action: onAdd) { PillLabel(text: "Add") }
                     .buttonStyle(PressableStyle())
                     .accessibilityLabel("Add \(template.name) to the crew")
             }
+            .padding(.horizontal, 2)
+            .padding(.bottom, 2)
         }
-        .padding(14)
+        .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(hovering ? Theme.hover : Theme.raised.opacity(0.5))
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(hovering ? Theme.hover : Theme.raised.opacity(0.55))
         )
-        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(hovering ? Theme.hairlineStrong : Theme.hairline, lineWidth: 1)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .onTapGesture(perform: onOpen)
         .clickable()
         .onHover { hovering = $0 }
@@ -444,7 +455,8 @@ private struct FeaturedCard: View {
     }
 }
 
-/// A ready-made teammate: its character, its job, and the apps it works with.
+/// An airy editorial directory row for ready-made teammates: character on the left, name, role
+/// and concise summary in the middle, Add pill on the right.
 private struct TemplateCard: View {
     let template: TeammateTemplate
     let onOpen: () -> Void
@@ -461,51 +473,57 @@ private struct TemplateCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                AgentAvatar(agent: preview, size: 52)
-                Spacer()
-                HStack(spacing: 4) {
-                    ForEach(template.connectors.compactMap(ConnectorCatalog.template(id:))) { connector in
-                        ConnectorIcon(template: connector, size: 24)
+        HStack(alignment: .top, spacing: 14) {
+            AgentAvatar(agent: preview, size: 46)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(template.name)
+                            .font(Theme.bodyEmphasis)
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                        Text(template.role)
+                            .font(Theme.smallDetail)
+                            .foregroundStyle(Theme.tertiary)
+                            .lineLimit(1)
                     }
+                    Spacer(minLength: 6)
+                    Button(action: onAdd) { PillLabel(text: "Add") }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityLabel("Add \(template.name) to the crew")
                 }
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(template.name)
-                    .font(Theme.bodyEmphasis)
-                    .foregroundStyle(Theme.text)
                 Text(template.summary)
                     .font(Theme.rowDetail)
                     .foregroundStyle(Theme.secondary)
-                    .lineLimit(3, reservesSpace: true)
-            }
-            HStack {
-                // The section already names the category; the footer says what it repeats.
-                if let routine = template.routines.first {
-                    Label(routine.schedule.summary, systemImage: "clock")
-                        .font(Theme.chip)
-                        .foregroundStyle(Theme.tertiary)
-                        .lineLimit(1)
-                        .help("Comes with the routine “\(routine.title)”, paused until you switch it on.")
-                } else {
-                    Text(brings(template))
-                        .font(Theme.chip)
-                        .foregroundStyle(Theme.tertiary)
+                    .lineLimit(2, reservesSpace: true)
+                    .fixedSize(horizontal: false, vertical: true)
+                let connectors = template.connectors.compactMap(ConnectorCatalog.template(id:))
+                if !connectors.isEmpty || template.routines.first != nil {
+                    HStack(spacing: 6) {
+                        ForEach(connectors.prefix(3)) { connector in
+                            ConnectorIcon(template: connector, size: 18)
+                        }
+                        if let routine = template.routines.first {
+                            Label(routine.schedule.summary, systemImage: "clock")
+                                .font(Theme.chip)
+                                .foregroundStyle(Theme.tertiary)
+                                .lineLimit(1)
+                                .help("Comes with the routine “\(routine.title)”, paused until you switch it on.")
+                        }
+                    }
+                    .padding(.top, 2)
                 }
-                Spacer()
-                Button(action: onAdd) { PillLabel(text: "Add") }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityLabel("Add \(template.name) to the crew")
             }
         }
-        .padding(16)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(hovering ? Theme.hover : Theme.raised.opacity(0.5))
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Theme.hover.shown(when: hovering))
         )
-        // The card opens the detail; the Add pill inside it still adds right away.
-        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        // The row opens the detail; the Add pill inside it still adds right away.
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onTapGesture(perform: onOpen)
         .clickable()
         .onHover { hovering = $0 }

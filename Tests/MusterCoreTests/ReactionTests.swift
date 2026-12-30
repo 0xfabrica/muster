@@ -194,3 +194,24 @@ struct UnreadTests {
         #expect(model.firstUnread(in: agent.id) == nil)
     }
 }
+
+@Test func desktopActivityFoldsOnlySuccessfulStepsWithinOneApp() {
+    func step(_ kind: Activity.Kind, _ status: Activity.Status = .done, app: String = "Browser") -> ChatMessage {
+        ChatMessage(role: .assistant, content: "", createdAt: .now, activity: Activity(
+            kind: kind, subject: "Click link “Stays https://example.org?q=tracking”", status: status, app: app))
+    }
+    let run = [step(.lookAt), step(.operate), step(.lookAt)]
+    #expect(TimelineRow.rows(run).count == 1)
+    #expect(run[1].activity?.desktopHistoryLabel == "Click link “Stays”")
+    for barrier in [step(.operate, .failed), step(.operate, .denied), step(.operate, .waiting),
+                    step(.lookAt, .running), step(.operate, app: "Other"), step(.read)] {
+        let rows = TimelineRow.rows(run + [barrier] + run)
+        #expect(rows.count == 3)
+        #expect(rows[1].id == barrier.id)
+    }
+    var consent = step(.lookAt)
+    consent.activity?.desktopConsent = DesktopConsentDetail(purpose: .sendCaptureToProvider, appName: "Browser",
+        scopeSummary: "Capture", durationSummary: "Once")
+    #expect(consent.activity?.folds == false)
+    #expect(consent.activity?.desktopHistoryApp == nil)
+}

@@ -12,15 +12,15 @@ keychain of its own at `~/Library/Developer/Muster/Signing.keychain-db` with a r
 beside it. That keychain is added to the search list only while `codesign` runs, and the
 certificate is not trusted system-wide: it only gives builds a stable identity.
 
-The first build asks for the Keychain password when Muster reads a saved key; enter it and choose
-**Always Allow**, and later builds do not ask. (An existing Muster whose Keychain items name an older
-ad hoc build asks once more after the switch.)
+Even so, macOS asks again after each rebuild that changes the code. Besides the certificate, a
+Keychain item remembers which builds may read it, and for a certificate without an Apple team that
+means the exact build (its `cdhash`): **Always Allow** covers that build only. Trusting the
+certificate (`./scripts/trust-dev-cert.sh`) does not change this. So all keys and tokens live in
+one item, `muster.keys` (ADR 0072), and a new build asks for that one, in one or two dialogs,
+instead of once per key. What the vault holds keeps an item each and asks when it is used.
 
-If macOS still asks for your password after every rebuild, the local `"Muster Development"`
-certificate is still marked untrusted (`CSSMERR_TP_NOT_TRUSTED`) and `securityd` will not honor
-**Always Allow** across new binaries. Run `./scripts/trust-dev-cert.sh` once to trust `"Muster
-Development"` for **Code Signing only** (`-p codeSign`) in your login keychain (or pass an Apple
-Development / Developer ID certificate via `MUSTER_SIGN_IDENTITY`).
+An "Apple Development" or Developer ID certificate (`MUSTER_SIGN_IDENTITY`) carries a team, which
+should let the answer hold across builds; this has not been tried here.
 
 To start over, delete `~/Library/Developer/Muster`. To sign with another certificate,
 `MUSTER_SIGN_IDENTITY="Name" ./scripts/bundle.sh`. Releases need a Developer ID certificate and

@@ -9,8 +9,7 @@ final class ScrollPositionTracker {
     var restoringScroll = false
 }
 
-/// Behind the floating message field. With glass the conversation shows through; without it
-/// (before macOS 26, and in snapshots) the field sits on the canvas as it always did.
+/// Fade the conversation behind the field, keeping the footer on a solid canvas.
 struct UnderGlass: ViewModifier {
     @Environment(\.flatSurfaces) private var flat
 
@@ -44,6 +43,17 @@ struct SoftBottomEdge: ViewModifier {
     }
 }
 
+/// No system frost where the conversation meets the title bar on macOS 26: the header fades it.
+struct PlainTopEdge: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            content.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            content
+        }
+    }
+}
+
 extension View {
     /// A conversation opens on its latest message, but a short one sits at the top instead of
     /// floating at the bottom over an empty band. Pass `startAtBottom: false` when restoring a
@@ -55,8 +65,9 @@ extension View {
     /// Keeps the end of a conversation in view while the person is at the end: any change of height
     /// (a card that grows, a status line, an approval) scrolls with it, not only a new message.
     /// Scrolled up to read, nothing moves them. Pass `isAtBottom` to drive a Jump-to-Latest button.
-    func followsBottom(_ proxy: ScrollViewProxy, to anchor: some Hashable, isAtBottom: Binding<Bool>? = nil) -> some View {
-        modifier(FollowsBottom(proxy: proxy, anchor: AnyHashable(anchor), isAtBottom: isAtBottom))
+    /// `startAtBottom` is false for a conversation that reopens where the person was reading.
+    func followsBottom(startAtBottom: Bool = true, isAtBottom: Binding<Bool>? = nil) -> some View {
+        modifier(FollowsBottom(startAtBottom: startAtBottom, isAtBottom: isAtBottom))
     }
 
     /// Reports the topmost visible row ID while scrolled up, so switching conversations and returning
@@ -96,10 +107,41 @@ private struct TimelineScrollTargets: ViewModifier {
 }
 
 private struct FollowsBottom: ViewModifier {
-    let proxy: ScrollViewProxy
-    let anchor: AnyHashable
+    let startAtBottom: Bool
     let isAtBottom: Binding<Bool>?
-    @State private var atBottom = true
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.modifier(FollowsEnd(startAtBottom: startAtBottom, isAtBottom: isAtBottom))
+        } else {
+            content
+        }
+    }
+}
+
+struct ConversationReach: Equatable {
+    let width: CGFloat
+    let height: CGFloat
+    let top: CGFloat
+    let bottom: CGFloat
+
+    var isAtEnd: Bool { height - bottom < 120 }
+
+    /// A divider drag starts with a click too. Rewrapping the transcript must not
+    /// detach someone at the end or pull a reader away from an earlier message.
+    func shouldFollow(from old: Self, atBottom: Bool, opening: Bool) -> Bool {
+        guard atBottom else { return false }
+        if old.width > 0, width != old.width { return true }
+        let movedUp = top < old.top - 1 && height >= old.height
+        return !opening && !movedUp && (height > old.height || !isAtEnd)
+    }
+}
+
+@available(macOS 15, *)
+private struct FollowsEnd: ViewModifier {
+    let isAtBottom: Binding<Bool>?
+    @State private var position = ScrollPosition()
+    @State private var atBottom: Bool
     /// The person just clicked: what grows now is something they opened (a fold, a command's
     /// output, a diff), so it opens downward from where they clicked instead of pushing the
     /// conversation up to keep its end in place.
@@ -107,47 +149,78 @@ private struct FollowsBottom: ViewModifier {
     @State private var monitor: Any?
     /// Counts clicks, so each one restarts the wait that ends `opening`.
     @State private var clicks = 0
+    @State private var settling = Settling()
+
+    init(startAtBottom: Bool, isAtBottom: Binding<Bool>?) {
+        self.isAtBottom = isAtBottom
+        _atBottom = State(initialValue: startAtBottom)
+    }
+
+    /// The last look once what arrived has settled. A reference, so scheduling it redraws nothing.
+    @MainActor private final class Settling {
+        var task: Task<Void, Never>?
+        var nudge: CGFloat = 0
+    }
 
     func body(content: Content) -> some View {
-        if #available(macOS 15, *) {
-            content
-                .defaultScrollAnchor(opening ? .top : .bottom, for: .sizeChanges)
-                // Within a short reach of the end counts as at the end.
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.contentSize.height - geometry.visibleRect.maxY < 120
-                } action: { _, now in
-                    atBottom = now
-                    isAtBottom?.wrappedValue = now
+        content
+            .scrollPosition($position)
+            .defaultScrollAnchor(atBottom && !opening ? .bottom : .top, for: .sizeChanges)
+            // One reading for all of it, because it decides together: a card taller than the reach
+            // of the end is not the person scrolling up, and must not stop the following.
+            .onScrollGeometryChange(for: ConversationReach.self) { geometry in
+                ConversationReach(width: geometry.containerSize.width, height: geometry.contentSize.height,
+                                  top: geometry.visibleRect.minY, bottom: geometry.visibleRect.maxY)
+            } action: { old, new in
+                if new.shouldFollow(from: old, atBottom: atBottom, opening: opening) {
+                    if opening { opening = false }
+                    return follow(new.height)
                 }
-                .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                    geometry.contentSize.height
-                } action: { old, new in
-                    guard atBottom, !opening, new > old else { return }
-                    proxy.scrollTo(anchor, anchor: .bottom)
+                guard atBottom != new.isAtEnd else { return }
+                atBottom = new.isAtEnd
+                isAtBottom?.wrappedValue = new.isAtEnd
+            }
+            .onAppear {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+                    opening = true
+                    clicks += 1
+                    return event
                 }
-                .onAppear {
-                    monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
-                        opening = true
-                        clicks += 1
-                        return event
-                    }
-                }
-                .onDisappear {
-                    if let monitor { NSEvent.removeMonitor(monitor) }
-                    monitor = nil
-                }
-                // Long enough for what the click opened to lay out; a new click starts it over,
-                // and leaving the conversation cancels it.
-                .task(id: clicks) {
-                    guard clicks > 0 else { return }
-                    do {
-                        try await Task.sleep(for: .milliseconds(700))
-                        opening = false
-                    } catch {}
-                }
-        } else {
-            content
+            }
+            .onDisappear {
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                monitor = nil
+                settling.task?.cancel()
+            }
+            // Long enough for what the click opened to lay out; a new click starts it over,
+            // and leaving the conversation cancels it.
+            .task(id: clicks) {
+                guard clicks > 0 else { return }
+                do {
+                    try await Task.sleep(for: .milliseconds(700))
+                    opening = false
+                } catch {}
+            }
+    }
+
+    /// Goes to the end now, and once more when the arrival has settled: a new row is only
+    /// estimated while it animates in, so the first scroll can stop short of it.
+    private func follow(_ height: CGFloat) {
+        toEnd(height)
+        settling.task?.cancel()
+        settling.task = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, atBottom, !opening else { return }
+            toEnd(height)
         }
+    }
+
+    /// Past the end, which stops at it. Asking for the bottom edge a second time does nothing: the
+    /// position already says "bottom" even when what arrived since has left it short. So this names
+    /// a place, and never the same one twice.
+    private func toEnd(_ height: CGFloat) {
+        settling.nudge = settling.nudge == 0 ? 1 : 0
+        position.scrollTo(y: height + settling.nudge)
     }
 }
 

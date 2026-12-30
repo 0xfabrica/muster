@@ -1,7 +1,7 @@
 import SwiftUI
 
 public struct SettingsView: View {
-    public enum Tab: String, Hashable { case general, profile, brains, usage, storage, connectors, macApps, google, mail, vault, chatApps, memory, daytona }
+    public enum Tab: String, Hashable { case general, profile, brains, usage, storage, connectors, macApps, google, mail, x, vault, chatApps, memory, daytona }
     /// The tab the window opens on; the profile sets it before opening Settings.
     @AppStorage(SettingsView.tabKey) private var storedTab: Tab = .general
     /// A fixed tab for snapshots, which must not read or write the defaults.
@@ -48,6 +48,7 @@ public struct SettingsView: View {
         (.macApps, "Mac apps", "macwindow", "calendar reminders contacts other apps computer use accessibility"),
         (.google, "Google", "globe", "gmail calendar drive docs sheets"),
         (.mail, "Mail", "envelope", "email smtp send company address mailbox outgoing"),
+        (.x, "X", "at", "x twitter posts replies social api bearer oauth content"),
         (.vault, "Vault", "key", "logins passwords cards addresses keychain"),
         (.chatApps, "Chat apps", "bubble.left.and.bubble.right", "telegram slack bot pair"),
         (.memory, "Memory", "bookmark", "shared facts crew remembers"),
@@ -152,6 +153,7 @@ public struct SettingsView: View {
         case .usage: UsageSettings(now: now)
         case .storage: StorageSettings()
         case .mail: MailSettings()
+        case .x: XSettings()
         case .macApps: MacAppsSettings()
         case .google: GoogleSettings()
         case .vault: VaultSettings(part: showsAddresses ? .addresses : showsCards ? .cards : .logins)

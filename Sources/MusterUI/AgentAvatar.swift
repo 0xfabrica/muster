@@ -2,8 +2,7 @@ import AppKit
 import MusterCore
 import SwiftUI
 
-/// The teammate as a little plush character: its own silhouette in soft, lit fur, two dark pill
-/// eyes that blink and, while it works, look around. The body is drawn once; only the eyes move.
+/// A teammate keeps its silhouette while its eyes blink and follow the pointer.
 private struct AvatarsStillKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -33,13 +32,25 @@ public struct AgentAvatar: View {
 
     /// Where the eyes are now, eased toward where they want to be: no jumps, ever.
     @State private var eyes = EyeMotion()
+    @State private var hovered = false
 
     /// Held still: no blinking, drifting or breathing, so nothing is drawn again until it changes.
     /// A working teammate always moves, and so does one whose card the pointer is in.
-    private var reduceMotion: Bool { systemReduceMotion || (still && mood != .working && pointer?.location == nil) }
+    private var reduceMotion: Bool { systemReduceMotion || (still && mood != .working && !hovered && pointer?.location == nil) }
 
     private var shouldBreathe: Bool {
-        !systemReduceMotion && size >= 20 && (!still || mood == .working)
+        !systemReduceMotion && size >= 20 && (!still || mood == .working || hovered)
+    }
+
+    private var shouldAnimateBody: Bool {
+        !systemReduceMotion && size >= 22 && (!still || mood == .working || hovered || pointer?.location != nil)
+    }
+
+    /// Keep `LiveFace` mounted for medium/large interactive avatars even while idle/still so hovering
+    /// never swaps an `Image` for an `NSView` (which caused a 1-frame flicker). Fixed-gaze thumbnails
+    /// outside a gaze block (`gaze != nil && pointer == nil`) stay static `Image`s with zero `NSView`s.
+    private var usesStaticStillView: Bool {
+        reduceMotion && !shouldBreathe && (systemReduceMotion || size < 24 || (gaze != nil && pointer == nil))
     }
 
     public init(agent: Agent, size: CGFloat = 36, mood: Mood = .idle, gaze: CGPoint? = nil) {
@@ -59,7 +70,7 @@ public struct AgentAvatar: View {
                     fur.equatable()
                     Canvas { canvas, canvasSize in painter.drawEyes(painter.face(at: .now), in: canvasSize, context: &canvas) }
                 }
-            } else if reduceMotion && !shouldBreathe {
+            } else if usesStaticStillView {
                 // Still: two cached CGImages (fur + face), with no geometry or Canvas work on redraws,
                 // so scrolling through long threads and sidebars keeps CPU near zero.
                 ZStack {
@@ -67,26 +78,36 @@ public struct AgentAvatar: View {
                     StillFace(agent: agent, size: size, mood: mood, gaze: gaze, painter: painter)
                         .equatable()
                 }
-            } else {
-                // Live: layers that Core Animation moves (`LiveFace`), never a SwiftUI timeline.
+            } else if let pointer {
+                // Live inside a gaze block: only pay for `GeometryReader` when pointer tracking is active.
                 GeometryReader { proxy in
                     // Where the pointer pulls the eyes changes as the pointer moves, not every frame.
-                    let toward = pointer?.location.map { PointerGaze.look(from: proxy.frame(in: .named(Pointer.space)), at: $0) }
-                    LiveFace(
-                        spec: FaceSpec(
-                            agentID: agent.id, look: agent.look, custom: agent.customLook,
-                            eyeStyle: agent.resolvedEyeStyle, finish: agent.resolvedFinish,
-                            tint: agent.tint, size: size,
-                            dark: scheme == .dark, mood: mood, gaze: gaze, still: reduceMotion, breathes: shouldBreathe,
-                            toward: toward?.look, weight: toward?.weight ?? 0
-                        ),
-                        painter: painter, breath: 2.2 + painter.phase / 6
-                    )
+                    let toward = pointer.location.map { PointerGaze.look(from: proxy.frame(in: .named(Pointer.space)), at: $0) }
+                    liveFace(painter: painter, toward: toward)
                 }
+            } else {
+                // Live outside a gaze block: skip `GeometryReader` layout overhead completely.
+                liveFace(painter: painter, toward: nil)
             }
         }
         .frame(width: size, height: size)
+        .onHover { hovered = $0 }
         .accessibilityHidden(true)
+    }
+
+    private func liveFace(painter: FacePainter, toward: (look: CGPoint, weight: CGFloat)?) -> some View {
+        LiveFace(
+            spec: FaceSpec(
+                agentID: agent.id, look: agent.look, custom: agent.customLook,
+                eyeStyle: agent.resolvedEyeStyle, finish: agent.resolvedFinish,
+                tint: agent.tint, size: size,
+                dark: scheme == .dark, mood: mood, gaze: gaze, still: reduceMotion,
+                breathes: shouldBreathe, animatesBody: shouldAnimateBody,
+                toward: toward?.look, weight: toward?.weight ?? 0,
+                hovered: hovered
+            ),
+            painter: painter, breath: 2.2 + painter.phase / 6
+        )
     }
 }
 
@@ -155,12 +176,19 @@ struct FacePainter {
             return (CGPoint(x: rect.minX + custom.eyeX / 100 * rect.width, y: rect.minY + (custom.eyeY + 3) / 100 * rect.height),
                     custom.eyeSpacing / 100, custom.eyeScale)
         }
-        return (Character.faceCenter(agent.look, in: rect), 0.15, 1)
+        let center = Character.faceCenter(agent.look, in: rect)
+        if agent.resolvedFinish == .flat && agent.resolvedEyeStyle == .classic {
+            return Character.flatPlacement(center: center, unit: rect.width)
+        }
+        return (center, 0.15, 1)
     }
 
     /// How its eyes lean, its own for good: a little character, the same on every launch.
     var tilt: CGFloat {
         var random = Character.Seeded(agent.id.uuidString)
+        if agent.resolvedFinish == .flat && agent.customLook == nil && agent.resolvedEyeStyle == .classic {
+            return random.next(-0.37, -0.16)
+        }
         return random.next(-0.34, 0.34)
     }
 
@@ -211,9 +239,13 @@ struct FaceSpec: Equatable {
     /// The eyes hold still (no blinking or drifting); the breath may still go on.
     var still: Bool
     var breathes: Bool
+    /// Per-character body choreography (spin, float, hop, tilt, sway, wobble).
+    var animatesBody: Bool
     /// Where the pointer pulls the eyes, and how strongly: changes only as the pointer moves.
     var toward: CGPoint?
     var weight: CGFloat
+    /// Smooth subtle 3D attentiveness lift when directly under the pointer (never flinches).
+    var hovered: Bool = false
 }
 
 /// A face that moves, drawn the way the system animates: its fur and its eyes are pictures made
@@ -238,10 +270,19 @@ private struct LiveFace: NSViewRepresentable {
 }
 
 final class FaceView: NSView {
-    private let breathLayer = CALayer()
-    private let furLayer = CALayer()
+    /// Perspective 3D container (`CATransformLayer`) carrying character-specific 3D glances, working motion, and hover springs.
+    let motionLayer = CATransformLayer()
+    /// Perspective 3D head-turn layer smoothly tracking the pointer in true 3D (`rotY` + `rotX` + `rotZ`).
+    let leanLayer = CATransformLayer()
+    private let breathLayer = CATransformLayer()
+    /// Extruded 3D side-wall slices behind `furLayer`, allocated lazily only when 3D motion/turn
+    /// activates and hidden once flat at rest so stationary avatars incur zero 3D GPU overdraw.
+    private(set) var depthLayers: [CALayer] = []
+    private var depthHideTask: Task<Void, Never>?
+    private var depthBuiltKey: String?
+    let furLayer = CALayer()
     private let blushLayer = CALayer()
-    /// Moves both eyes together: where they look.
+    /// Moves both eyes together in front of the 3D body (`zPosition > 0`).
     private let gazeLayer = CALayer()
     private let eyeLayers = [CALayer(), CALayer()]
     /// The happy face's closed eyes, a picture of their own.
@@ -261,7 +302,13 @@ final class FaceView: NSView {
         layer?.masksToBounds = false
         for sublayer in [furLayer, blushLayer, gazeLayer, happyLayer] { breathLayer.addSublayer(sublayer) }
         for eye in eyeLayers { gazeLayer.addSublayer(eye) }
-        layer?.addSublayer(breathLayer)
+        leanLayer.addSublayer(breathLayer)
+        motionLayer.addSublayer(leanLayer)
+        layer?.addSublayer(motionLayer)
+    }
+
+    deinit {
+        depthHideTask?.cancel()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -282,35 +329,129 @@ final class FaceView: NSView {
         self.painter = painter
         breathDuration = breath
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        let rebuilt = previous == nil || previous?.look != spec.look || previous?.custom != spec.custom
+        let rebuilt = previous?.agentID != spec.agentID || previous?.look != spec.look || previous?.custom != spec.custom
             || previous?.eyeStyle != spec.eyeStyle || previous?.finish != spec.finish
             || previous?.tint != spec.tint || previous?.size != spec.size || previous?.dark != spec.dark
             || previous?.mood != spec.mood
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if rebuilt { build(spec, painter: painter, scale: scale) }
+        syncDepthShell(spec, scale: scale, immediate: rebuilt || previous == nil)
         CATransaction.commit()
-        animate(spec, painter: painter, previous: rebuilt ? nil : previous)
+        animate(spec, painter: painter, previous: rebuilt ? nil : previous, previousMood: previous?.mood)
+    }
+
+    /// Optimal 3D slice count for the avatar's rendered point size: 2 slices for small sidebar/room
+    /// faces (max projected rim ~1.4–2pt) and 4 slices for large hero/gallery faces (sub-pixel smooth).
+    private static func depthSliceCount(for size: CGFloat) -> Int {
+        guard size >= 22 else { return 0 }
+        return size >= 40 ? 4 : 2
+    }
+
+    /// Lazily populates and shows the 3D extruded rim only while the avatar is actively rotating or
+    /// animating in 3D, hiding it cleanly once settled back to flat 0° so idle avatars cost zero overdraw.
+    private func syncDepthShell(_ spec: FaceSpec, scale: CGFloat, immediate: Bool) {
+        let count = spec.animatesBody ? Self.depthSliceCount(for: spec.size) : 0
+        if count > 0 {
+            depthHideTask?.cancel()
+            depthHideTask = nil
+
+            let bounds = CGRect(x: 0, y: 0, width: spec.size, height: spec.size)
+            let depth = max(2.4, spec.size * CharacterMotion.profile(for: spec.look).depthRatio)
+            let key = "\(spec.look.rawValue)|\(spec.custom?.path ?? "")|\(spec.finish.rawValue)|\(spec.tint.rawValue)|\(spec.size)|\(scale)|\(spec.dark)|\(count)"
+
+            if depthLayers.count != count {
+                for shell in depthLayers { shell.removeFromSuperlayer() }
+                depthLayers = (0..<count).map { _ in
+                    let layer = CALayer()
+                    breathLayer.insertSublayer(layer, below: furLayer)
+                    return layer
+                }
+                depthBuiltKey = nil
+            }
+
+            if depthBuiltKey != key {
+                let scheme: ColorScheme = spec.dark ? .dark : .light
+                let fur = Fur(look: spec.look, custom: spec.custom, finish: spec.finish, tint: spec.tint, size: spec.size)
+                let shellImage = FurCache.depthShell(of: fur, scale: scale, scheme: scheme)
+                for (idx, shell) in depthLayers.enumerated() {
+                    shell.frame = bounds
+                    shell.contentsScale = scale
+                    shell.contents = shellImage
+                    let fraction = CGFloat(count - idx) / CGFloat(count)
+                    shell.zPosition = -depth * fraction
+                    shell.isHidden = shellImage == nil
+                }
+                depthBuiltKey = key
+            } else {
+                for shell in depthLayers {
+                    shell.isHidden = shell.contents == nil
+                }
+            }
+        } else if !depthLayers.isEmpty {
+            depthHideTask?.cancel()
+            depthHideTask = nil
+            if immediate {
+                for shell in depthLayers { shell.isHidden = true }
+            } else {
+                depthHideTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(360))
+                    guard let self, !Task.isCancelled, self.shown?.animatesBody != true else { return }
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    for shell in self.depthLayers { shell.isHidden = true }
+                    CATransaction.commit()
+                }
+            }
+        }
     }
 
     /// The pictures and where they sit: only when the face itself changes.
     private func build(_ spec: FaceSpec, painter: FacePainter, scale: CGFloat) {
         let size = spec.size
         let bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        let profile = CharacterMotion.profile(for: spec.look)
+        let depth = max(2.4, size * profile.depthRatio)
+        var perspective = CATransform3DIdentity
+        perspective.m34 = -1.0 / max(180.0, size * 4.5)
+        layer?.sublayerTransform = perspective
+
+        motionLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        motionLayer.bounds = bounds
+        motionLayer.position = CGPoint(x: size / 2, y: size / 2)
+        leanLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        leanLayer.bounds = bounds
+        leanLayer.position = CGPoint(x: size / 2, y: size / 2)
         // The breath grows from the face's bottom edge.
         breathLayer.anchorPoint = CGPoint(x: 0.5, y: 1)
         breathLayer.bounds = bounds
         breathLayer.position = CGPoint(x: size / 2, y: size)
-        for sublayer in [furLayer, blushLayer, gazeLayer, happyLayer] {
-            sublayer.frame = bounds
-            sublayer.contentsScale = scale
-        }
+
         let scheme: ColorScheme = spec.dark ? .dark : .light
-        furLayer.contents = FurCache.picture(
-            of: Fur(look: spec.look, custom: spec.custom, finish: spec.finish, tint: spec.tint, size: size),
-            scale: scale,
-            scheme: scheme
-        )
+        let fur = Fur(look: spec.look, custom: spec.custom, finish: spec.finish, tint: spec.tint, size: size)
+        let frontImage = size >= 22 && spec.finish == .flat
+            ? FurCache.satinPicture(of: fur, scale: scale, scheme: scheme)
+            : FurCache.picture(of: fur, scale: scale, scheme: scheme)
+
+        depthBuiltKey = nil
+
+        furLayer.frame = bounds
+        furLayer.contentsScale = scale
+        furLayer.contents = frontImage
+        furLayer.zPosition = 0
+
+        blushLayer.frame = bounds
+        blushLayer.contentsScale = scale
+        blushLayer.zPosition = depth * 0.25
+
+        gazeLayer.frame = bounds
+        gazeLayer.contentsScale = scale
+        gazeLayer.zPosition = depth * 0.55
+
+        happyLayer.frame = bounds
+        happyLayer.contentsScale = scale
+        happyLayer.zPosition = depth * 0.55
+
         let place = painter.placement(in: bounds)
         blushLayer.contents = spec.finish == .plush
             ? FacePictures.blushes(center: place.center, size: size, share: place.share, scale: scale)
@@ -344,27 +485,77 @@ final class FaceView: NSView {
     }
 
     /// Blinks, gaze and breath, handed to Core Animation; nothing here runs in the app once set.
-    private func animate(_ spec: FaceSpec, painter: FacePainter, previous: FaceSpec?) {
+    private func animate(_ spec: FaceSpec, painter: FacePainter, previous: FaceSpec?, previousMood: AgentAvatar.Mood?) {
         let size = spec.size
         let reach = CGPoint(x: size * 0.085, y: size * 0.07)
         let now = CACurrentMediaTime()
         // The same clock the drawn face uses, so a face moves the same whichever way it is drawn.
         let t = Date.timeIntervalSinceReferenceDate + painter.phase
 
-        if previous == nil || spec.breathes != previous?.breathes {
+        if previous == nil || spec.breathes != previous?.breathes || spec.look != previous?.look {
             breathLayer.removeAnimation(forKey: "breath")
             if spec.breathes {
                 let breath = CABasicAnimation(keyPath: "transform")
                 breath.fromValue = CATransform3DIdentity
-                breath.toValue = CATransform3DMakeScale(1.012, 0.985, 1)
+                breath.toValue = CATransform3DMakeScale(1.01, 0.988, 1)
                 breath.duration = breathDuration
                 breath.autoreverses = true
                 breath.repeatCount = .infinity
                 breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 breath.beginTime = now - t.truncatingRemainder(dividingBy: breathDuration * 2)
+                breath.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
                 breathLayer.add(breath, forKey: "breath")
             }
         }
+
+        // While the pointer is actively pulling an idle avatar, pause the ambient idle glance
+        // smoothly so the character gives undivided, tremor-free 3D attention to the cursor.
+        let pointerActive = spec.animatesBody && spec.gaze == nil && spec.mood != .working
+            && ((spec.toward != nil && spec.weight > 0) || spec.hovered)
+        let previousPointerActive = previous.map { prev in
+            prev.animatesBody && prev.gaze == nil && prev.mood != .working
+                && ((prev.toward != nil && prev.weight > 0) || prev.hovered)
+        }
+        let wantsAmbient = spec.animatesBody && !pointerActive
+
+        if previous == nil || wantsAmbient != (previous?.animatesBody == true && previousPointerActive == false)
+            || spec.look != previous?.look || spec.mood != previous?.mood || spec.size != previous?.size {
+            if wantsAmbient {
+                CharacterMotion.applyAmbient(
+                    look: spec.look,
+                    mood: spec.mood,
+                    size: size,
+                    phase: t,
+                    now: now,
+                    motionLayer: motionLayer
+                )
+            } else {
+                CharacterMotion.settleAmbient(motionLayer: motionLayer, animated: previous != nil && spec.animatesBody)
+            }
+        }
+
+        // Entering happy mood (e.g. patting the avatar or finishing work) plays a smooth 0->peak->0 3D gesture.
+        if let previousMood, spec.mood == .happy, previousMood != .happy, spec.animatesBody {
+            CharacterMotion.playTapGesture(look: spec.look, size: size, motionLayer: motionLayer)
+        }
+
+        // True 3D head-turn toward the pointer: rotates the 3D CATransformLayer smoothly with zero flinch.
+        let pointerChanged = previous == nil || spec.toward != previous?.toward || spec.weight != previous?.weight
+            || spec.hovered != previous?.hovered || spec.animatesBody != previous?.animatesBody || spec.gaze != previous?.gaze
+        if pointerChanged {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(previous == nil ? 0 : 0.28)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            if spec.animatesBody, spec.gaze == nil, ((spec.toward != nil && spec.weight > 0) || spec.hovered) {
+                let target = spec.toward ?? .zero
+                let w = spec.toward != nil ? spec.weight : 0
+                leanLayer.transform = CharacterMotion.headTurnTransform(look: spec.look, toward: target, weight: w, hovered: spec.hovered)
+            } else {
+                leanLayer.transform = CATransform3DIdentity
+            }
+            CATransaction.commit()
+        }
+
         guard spec.mood != .happy && spec.eyeStyle != .cheerful else { return }
 
         if previous == nil || spec.still != previous?.still {
@@ -385,20 +576,22 @@ final class FaceView: NSView {
                 blink.duration = 4.7
                 blink.repeatCount = .infinity
                 blink.beginTime = now - t.truncatingRemainder(dividingBy: 4.7)
+                blink.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 60, preferred: 30)
                 eye.add(blink, forKey: "blink")
             }
         }
 
         // Where the eyes look.
         let drift = { (t: Double) -> CGPoint in CGPoint(x: sin(t * 0.37) * 0.45, y: cos(t * 0.29) * 0.25) }
-        func sweep(_ key: String, period: Double, value: @escaping (Double) -> Double) {
-            let steps = 32
-            let animation = CAKeyframeAnimation(keyPath: key)
+        func sweep(_ keyPath: String, key: String, period: Double, rate: CAFrameRateRange, value: @escaping (Double) -> Double) {
+            let steps = 24
+            let animation = CAKeyframeAnimation(keyPath: keyPath)
             animation.values = (0...steps).map { value(Double($0) / Double(steps) * period) }
             animation.duration = period
             animation.calculationMode = .cubic
             animation.repeatCount = .infinity
             animation.beginTime = now - t.truncatingRemainder(dividingBy: period)
+            animation.preferredFrameRateRange = rate
             gazeLayer.add(animation, forKey: key)
         }
         func moves(_ spec: FaceSpec) -> Bool {
@@ -407,18 +600,26 @@ final class FaceView: NSView {
         if moves(spec) {
             // Sweeping while it works, drifting while it idles: set once, left to run.
             if let previous, moves(previous), previous.mood == spec.mood { return }
-            gazeLayer.removeAllAnimations()
+            gazeLayer.removeAnimation(forKey: "gaze.x")
+            gazeLayer.removeAnimation(forKey: "gaze.y")
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(previous == nil ? 0 : 0.24)
             gazeLayer.transform = CATransform3DIdentity
+            CATransaction.commit()
             if spec.mood == .working {
-                sweep("transform.translation.x", period: 2 * .pi / 2.1) { sin($0 * 2.1) * 0.9 * reach.x }
-                sweep("transform.translation.y", period: 2 * .pi / 1.3) { (-0.35 + cos($0 * 1.3) * 0.25) * reach.y }
+                let workingRate = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 45)
+                sweep("transform.translation.x", key: "gaze.x", period: 2 * .pi / 2.1, rate: workingRate) { sin($0 * 2.1) * 0.9 * reach.x }
+                sweep("transform.translation.y", key: "gaze.y", period: 2 * .pi / 1.3, rate: workingRate) { (-0.35 + cos($0 * 1.3) * 0.25) * reach.y }
             } else {
-                sweep("transform.translation.x", period: 2 * .pi / 0.37) { drift($0).x * reach.x }
-                sweep("transform.translation.y", period: 2 * .pi / 0.29) { drift($0).y * reach.y }
+                let idleRate = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
+                sweep("transform.translation.x", key: "gaze.x", period: 2 * .pi / 0.37, rate: idleRate) { drift($0).x * reach.x }
+                sweep("transform.translation.y", key: "gaze.y", period: 2 * .pi / 0.29, rate: idleRate) { drift($0).y * reach.y }
             }
             return
         }
-        gazeLayer.removeAllAnimations()
+        // Remove only the idle/working sweep animations so in-flight pointer tracking never stutters.
+        gazeLayer.removeAnimation(forKey: "gaze.x")
+        gazeLayer.removeAnimation(forKey: "gaze.y")
         let look: CGPoint
         if spec.still {
             look = spec.gaze ?? (spec.mood == .working ? CGPoint(x: 0, y: -0.1) : CGPoint(x: 0, y: 0.25))
@@ -432,6 +633,7 @@ final class FaceView: NSView {
         }
         CATransaction.begin()
         CATransaction.setAnimationDuration(previous == nil ? 0 : 0.2)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
         gazeLayer.transform = CATransform3DMakeTranslation(look.x * reach.x, look.y * reach.y, 0)
         CATransaction.commit()
     }
@@ -486,8 +688,14 @@ enum FacePictures {
         }
     }
 
+    private static func placementKey(_ painter: FacePainter, size: CGFloat) -> String {
+        let place = painter.placement(in: CGRect(x: 0, y: 0, width: size, height: size))
+        return "\(place.center.x)|\(place.center.y)|\(place.share)|\(place.scale)|\(painter.agent.resolvedFinish.rawValue)"
+    }
+
     static func happy(painter: FacePainter, size: CGFloat, scale: CGFloat) -> CGImage? {
-        render("happy|\(painter.agent.id)|\(painter.agent.resolvedFinish.rawValue)|\(size)|\(scale)", size: CGSize(width: size, height: size), scale: scale) { context, canvasSize in
+        let key = "happy|\(placementKey(painter, size: size))|\(size)|\(scale)"
+        return render(key, size: CGSize(width: size, height: size), scale: scale) { context, canvasSize in
             painter.drawEyes(Character.Face(happy: true), in: canvasSize, context: &context)
         }
     }
@@ -496,8 +704,7 @@ enum FacePictures {
     static func stillFace(painter: FacePainter, size: CGFloat, scale: CGFloat) -> CGImage? {
         guard size > 0 else { return nil }
         let gazeKey = painter.gaze.map { "\($0.x),\($0.y)" } ?? "auto"
-        let customKey = painter.agent.customLook?.path ?? ""
-        let key = "still|\(painter.agent.look.rawValue)|\(customKey)|\(painter.agent.resolvedEyeStyle.rawValue)|\(painter.agent.resolvedFinish.rawValue)|\(painter.tilt)|\(painter.mood)|\(gazeKey)|\(size)|\(scale)"
+        let key = "still|\(placementKey(painter, size: size))|\(painter.agent.resolvedEyeStyle.rawValue)|\(painter.tilt)|\(painter.mood)|\(gazeKey)|\(size)|\(scale)"
         let snapshot = Character.Face(
             openness: 1,
             look: painter.gaze ?? (painter.mood == .working ? CGPoint(x: 0, y: -0.1) : CGPoint(x: 0, y: 0.25)),
@@ -545,11 +752,11 @@ private struct Fur: View, Equatable {
             let rect = CGRect(origin: .zero, size: canvasSize)
             if let custom {
                 Character.drawBody(
-                    Character.body(custom, in: rect), seed: custom.path, color: Theme.tint(tint),
+                    Character.body(custom, in: rect), seed: custom.path, color: Theme.avatarColor(tint, finish: finish),
                     finish: finish, in: rect, context: &canvas
                 )
             } else {
-                Character.drawBody(look: look, color: Theme.tint(tint), finish: finish, in: rect, context: &canvas)
+                Character.drawBody(look: look, color: Theme.avatarColor(tint, finish: finish), finish: finish, in: rect, context: &canvas)
             }
         }
     }
@@ -574,6 +781,79 @@ private enum FurCache {
         pictures[key] = picture
         return picture
     }
+
+    /// Flat silhouette with a whisper-soft top-left satin 3D dome sheen so it reads as sculpted vinyl in 3D.
+    static func satinPicture(of fur: Fur, scale: CGFloat, scheme: ColorScheme) -> CGImage? {
+        guard fur.size > 0 else { return nil }
+        let key = "satin|\(fur.look.rawValue)|\(fur.custom?.path ?? "")|\(fur.tint.rawValue)|\(fur.size)|\(scale)|\(scheme == .dark)"
+        if let picture = pictures[key] { return picture }
+        let base = Theme.avatarColor(fur.tint, finish: .flat)
+        let satinView = Canvas { canvas, canvasSize in
+            let rect = CGRect(origin: .zero, size: canvasSize)
+            let path: Path = if let custom = fur.custom {
+                Character.body(custom, in: rect)
+            } else {
+                Character.body(fur.look, in: rect.insetBy(dx: rect.width * 0.01, dy: rect.width * 0.01), finish: .flat)
+            }
+            canvas.fill(path, with: .color(base))
+            // Soft pillowy 3D highlight top-left + gentle bottom-right grounding shade, clipped to silhouette.
+            var clipped = canvas
+            clipped.clip(to: path)
+            clipped.fill(
+                path,
+                with: .radialGradient(
+                    Gradient(colors: [Color.white.opacity(scheme == .dark ? 0.10 : 0.13), Color.clear]),
+                    center: CGPoint(x: rect.width * 0.34, y: rect.height * 0.26),
+                    startRadius: 0,
+                    endRadius: rect.width * 0.60
+                )
+            )
+            clipped.fill(
+                path,
+                with: .linearGradient(
+                    Gradient(colors: [Color.clear, Color.black.opacity(scheme == .dark ? 0.11 : 0.06)]),
+                    startPoint: CGPoint(x: rect.width * 0.35, y: rect.height * 0.48),
+                    endPoint: CGPoint(x: rect.width * 0.85, y: rect.height * 0.98)
+                )
+            )
+        }
+        let renderer = ImageRenderer(content: satinView
+            .frame(width: fur.size, height: fur.size)
+            .environment(\.colorScheme, scheme))
+        renderer.scale = scale
+        guard let picture = renderer.cgImage else { return nil }
+        if pictures.count > 384 { pictures.removeAll() }
+        pictures[key] = picture
+        return picture
+    }
+
+    /// Single shared shaded silhouette for the 3D extruded side-wall slices behind the avatar body.
+    /// Sharing one cached bitmap across slices cuts depth texture RAM & GPU uploads by 3×.
+    static func depthShell(of fur: Fur, scale: CGFloat, scheme: ColorScheme) -> CGImage? {
+        guard fur.size > 0 else { return nil }
+        let key = "shell|\(fur.look.rawValue)|\(fur.custom?.path ?? "")|\(fur.finish.rawValue)|\(fur.tint.rawValue)|\(fur.size)|\(scale)|\(scheme == .dark)"
+        if let picture = pictures[key] { return picture }
+        let base = Theme.avatarColor(fur.tint, finish: fur.finish)
+        let fraction: CGFloat = scheme == .dark ? 0.30 : 0.21
+        let shaded = Color(nsColor: NSColor(base).blended(withFraction: fraction, of: .black) ?? NSColor(base))
+        let shellView = Canvas { canvas, canvasSize in
+            let rect = CGRect(origin: .zero, size: canvasSize)
+            let path: Path = if let custom = fur.custom {
+                Character.body(custom, in: rect)
+            } else {
+                Character.body(fur.look, in: rect.insetBy(dx: rect.width * 0.01, dy: rect.width * 0.01), finish: .flat)
+            }
+            canvas.fill(path, with: .color(shaded))
+        }
+        let renderer = ImageRenderer(content: shellView
+            .frame(width: fur.size, height: fur.size)
+            .environment(\.colorScheme, scheme))
+        renderer.scale = scale
+        guard let picture = renderer.cgImage else { return nil }
+        if pictures.count > 384 { pictures.removeAll() }
+        pictures[key] = picture
+        return picture
+    }
 }
 
 /// Pure drawing, shared by the avatar and the app icon.
@@ -587,8 +867,14 @@ enum Character {
     }
 
     static func draw(look: Look, color: Color, in rect: CGRect, face: Face, context: inout GraphicsContext) {
-        drawBody(look: look, color: color, in: rect, context: &context)
-        drawFace(face, center: faceCenter(look, in: rect), unit: rect.width, context: &context)
+        drawBody(look: look, color: color, finish: .flat, in: rect, context: &context)
+        let place = flatPlacement(center: faceCenter(look, in: rect), unit: rect.width)
+        drawFace(face, center: place.center, unit: rect.width, spacing: place.share, scale: place.scale,
+                 tilt: -0.26, finish: .flat, context: &context)
+    }
+
+    static func flatPlacement(center: CGPoint, unit: CGFloat) -> (center: CGPoint, share: CGFloat, scale: CGFloat) {
+        (CGPoint(x: center.x + unit * 0.035, y: center.y - unit * 0.045), 0.13, 1.12)
     }
 
     /// The character body: either studio-lit plush fur (cached once in `FurCache`) or crisp flat vector.
@@ -596,9 +882,10 @@ enum Character {
         look: Look, color: Color, finish: AvatarFinish = .plush, in rect: CGRect, context: inout GraphicsContext
     ) {
         let unit = rect.width
-        let inner = rect.insetBy(dx: unit * 0.03, dy: unit * 0.03)
+        let inset = unit * (finish == .flat ? 0.01 : 0.03)
+        let inner = rect.insetBy(dx: inset, dy: inset)
         drawBody(
-            body(look, in: inner),
+            body(look, in: inner, finish: finish),
             accents: innerAccents(look, in: inner),
             seed: look.rawValue,
             color: color,
@@ -635,12 +922,7 @@ enum Character {
         // follows the edge does not also draw the seams inside.
         let outline = Path(shape.cgPath.normalized())
 
-        // Crisp flat vector mode: pure vibrant color, gentle contact shadow, subtle inner-ear accents.
         if finish == .flat {
-            context.drawLayer { layer in
-                if unit >= 20 { layer.addFilter(.blur(radius: unit * 0.025)) }
-                layer.fill(outline.offsetBy(dx: 0, dy: unit * 0.025), with: .color(.black.opacity(0.14)))
-            }
             context.fill(outline, with: .color(color))
             if let accents {
                 context.drawLayer { layer in
@@ -777,7 +1059,7 @@ enum Character {
 
     // MARK: Silhouettes (all fill the unit square without touching its edges)
 
-    static func body(_ look: Look, in rect: CGRect) -> Path {
+    static func body(_ look: Look, in rect: CGRect, finish: AvatarFinish) -> Path {
         func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
             CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
         }
@@ -788,6 +1070,21 @@ enum Character {
 
         var path = Path()
         switch look {
+        case .bloom where finish == .flat:
+            // Seven petals of uneven size make the outline read even in a small room tile.
+            for index in 0..<7 {
+                let angle = Double(index) * 2 * .pi / 7 - 1.76
+                let radius = index.isMultiple(of: 2) ? 0.193 : 0.175
+                path.addEllipse(in: circle(0.5 + 0.29 * cos(angle), 0.5 + 0.29 * sin(angle), radius))
+            }
+            path.addEllipse(in: circle(0.5, 0.5, 0.35))
+        case .pebble where finish == .flat:
+            path.move(to: p(0.08, 0.42))
+            path.addCurve(to: p(0.49, 0.06), control1: p(0.17, 0.2), control2: p(0.3, 0.04))
+            path.addCurve(to: p(0.95, 0.52), control1: p(0.73, 0.08), control2: p(0.97, 0.28))
+            path.addCurve(to: p(0.43, 0.94), control1: p(0.93, 0.81), control2: p(0.7, 0.97))
+            path.addCurve(to: p(0.08, 0.42), control1: p(0.1, 0.9), control2: p(-0.04, 0.72))
+            path.closeSubpath()
         case .bloom:
             // Six round petals around a full center.
             for index in 0..<6 {
@@ -1186,7 +1483,7 @@ enum Character {
 struct RoomAvatar: View {
     let members: [Agent]
     var size: CGFloat = 36
-    var speakerID: UUID?
+    var speakerIDs: [UUID] = []
 
     var body: some View {
         Group {
@@ -1215,7 +1512,7 @@ struct RoomAvatar: View {
                     ForEach(0..<2, id: \.self) { column in
                         let index = row * 2 + column
                         if index < shown.count {
-                            AgentAvatar(agent: shown[index], size: unit, mood: shown[index].id == speakerID ? .working : .idle)
+                            AgentAvatar(agent: shown[index], size: unit, mood: speakerIDs.contains(shown[index].id) ? .working : .idle)
                         } else {
                             Text("+\(members.count - 3)")
                                 .font(.system(size: max(8, unit * 0.42), weight: .semibold).monospacedDigit())
@@ -1241,7 +1538,7 @@ struct RoomAvatar: View {
         }
         return ZStack(alignment: .topLeading) {
             ForEach(Array(shown.enumerated()), id: \.element.id) { index, member in
-                AgentAvatar(agent: member, size: unit, mood: member.id == speakerID ? .working : .idle)
+                AgentAvatar(agent: member, size: unit, mood: speakerIDs.contains(member.id) ? .working : .idle)
                     .offset(x: spots[min(index, spots.count - 1)].x, y: spots[min(index, spots.count - 1)].y)
             }
         }

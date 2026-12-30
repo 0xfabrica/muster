@@ -79,7 +79,11 @@ struct RoomTests {
         #expect(fleetTurns[1].content?.hasPrefix("[Muster harness] Now:") == true)
         let transcript = try #require(fleetTurns.last?.content)
         #expect(transcript.contains("Lead: @Rentals find a place"))
-        #expect(transcript.contains("Rentals: Villa Olivar"))
+        // Both were named by Lead, so they speak at once; Lead hears the two of them after.
+        #expect(!transcript.contains("Rentals: Villa Olivar"))
+        #expect(fleetTurns.contains { $0.content?.contains("Lead named you just now") == true })
+        let heard = try #require(lead.received.last?.turns.last?.content)
+        #expect(heard.contains("Rentals: Villa Olivar") && heard.contains("Fleet: Minibus"))
         // Rooms are for talking: work goes to the teammate's own chat; reactions, room memory and voice notes stay.
         #expect(fleet.received.first?.tools.map(\.name) == ["work_on_it", "react", "remember", "forget", "voice_note"])
     }
@@ -300,6 +304,8 @@ struct RoomPostTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let provider = ScriptedProvider([
             [call("work_on_it", #"{"task":"Email a test to ana@example.com saying PRUEBA"}"#)],
+            // It took the work on without a word, so it is asked for them before the work starts.
+            [.text("On it.")],
             [call("draft_email", #"{"to":["ana@example.com"],"subject":"PRUEBA","body":"PRUEBA"}"#)],
             [.text("Drafted.")],
         ])
@@ -316,7 +322,7 @@ struct RoomPostTests {
         #expect(line.content == "Drafted an email to ana@example.com: PRUEBA")
         let card = try #require(model.shownCard(line.shows!, of: lead.id))
         #expect(card.draft?.subject == "PRUEBA")
-        #expect(model.room(room.id)?.messages.contains { $0.tookOn != nil } == true)
+        #expect(model.room(room.id)?.messages.first { $0.tookOn != nil }?.content == "On it.")
     }
 
     @Test func whoeverAPostNamesAnswersInTheRoom() async throws {

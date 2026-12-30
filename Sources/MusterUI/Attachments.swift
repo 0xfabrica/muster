@@ -75,6 +75,7 @@ struct SentAttachments: View {
 /// A file a teammate wrote: its kind, name and size, and Save a copy, Show in Finder and Open.
 struct FileCard: View {
     let url: URL
+    @Environment(\.openURL) private var openURL
     @State private var hovering = false
 
     private var size: String {
@@ -82,11 +83,13 @@ struct FileCard: View {
         return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
-    private var symbol: String {
+    static func symbol(for url: URL) -> String {
         switch url.pathExtension.lowercased() {
         case "md", "txt": "doc.text"
         case "csv", "xlsx", "numbers": "tablecells"
-        case "png", "jpg", "jpeg", "gif", "webp", "heic": "photo"
+        case "png", "jpg", "jpeg", "gif", "webp", "heic", "svg", "avif", "tiff": "photo"
+        case "mp4", "mov", "m4v", "webm": "film"
+        case "mp3", "m4a", "wav", "aac": "waveform"
         case "pdf": "doc.richtext"
         case "html", "json", "swift", "js", "ts", "py", "sh", "css": "chevron.left.forwardslash.chevron.right"
         default: "doc"
@@ -95,47 +98,45 @@ struct FileCard: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(Theme.Glyph.attachment)
-                .foregroundStyle(Theme.secondary)
-                .frame(width: 40, height: 40)
-                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(url.lastPathComponent)
-                    .font(Theme.rowTitle)
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(size)
-                    .font(Theme.meta)
-                    .foregroundStyle(Theme.tertiary)
+            Button {
+                if let link = FileLink.url(for: url) { openURL(link) }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: Self.symbol(for: url))
+                        .font(Theme.Glyph.attachment)
+                        .foregroundStyle(Theme.secondary)
+                        .frame(width: 40, height: 40)
+                        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(url.lastPathComponent)
+                            .font(Theme.rowTitle)
+                            .foregroundStyle(Theme.text)
+                            .underline(hovering)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(size)
+                            .font(Theme.meta)
+                            .foregroundStyle(Theme.tertiary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 12)
+            .buttonStyle(PressableStyle())
+            .onHover { hovering = $0 }
+            .clickable()
+            .help("Look at \(url.lastPathComponent)")
             HStack(spacing: 2) {
-                icon("square.and.arrow.down", help: "Save a copy…", action: saveCopy)
-                icon("folder", help: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                icon("arrow.up.forward.square", help: "Open") { NSWorkspace.shared.open(url) }
+                RenderAction(title: "Save a copy…", icon: "square.and.arrow.down", action: saveCopy)
+                RenderAction(title: "Show in Finder", icon: "folder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                RenderAction(title: "Open", icon: "arrow.up.forward.square") { NSWorkspace.shared.open(url) }
             }
         }
         .padding(10)
         .frame(maxWidth: 380, alignment: .leading)
         .background(Theme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) { NSWorkspace.shared.open(url) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(url.lastPathComponent), \(size)")
-    }
-
-    private func icon(_ name: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: name)
-                .font(Theme.Glyph.attachmentAction)
-                .foregroundStyle(Theme.secondary)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(PressableStyle())
-        .help(help)
     }
 
     private func saveCopy() {

@@ -40,7 +40,18 @@ struct Sidebar: View {
     @Namespace private var selection
     @State private var showsHidden = false
 
-    private var pinnedAgents: [Agent] { visibleAgents.filter(\.isPinned) }
+    /// The first teammate created in the crew acts as the main Lead and sits centered up top.
+    private var leadAgentID: UUID? { model.agents.first?.id }
+
+    private var pinnedAgents: [Agent] {
+        let explicit = visibleAgents.filter(\.isPinned)
+        if !explicit.isEmpty { return explicit }
+        if needle.isEmpty, let leadID = leadAgentID, let lead = visibleAgents.first(where: { $0.id == leadID }) {
+            return [lead]
+        }
+        return []
+    }
+    private var pinnedIDs: Set<UUID> { Set(pinnedAgents.map(\.id)) }
     private var hiddenCount: Int { model.agents.filter(\.isHidden).count }
 
     private var visibleIDs: Set<UUID> {
@@ -49,19 +60,20 @@ struct Sidebar: View {
 
     private var filedIDs: Set<UUID> { Set(model.folders.flatMap(\.memberIDs)) }
     private var looseRooms: [Room] { visibleRooms.filter { !filedIDs.contains($0.id) } }
-    private var looseAgents: [Agent] { visibleAgents.filter { !filedIDs.contains($0.id) && !$0.isPinned } }
+    private var looseAgents: [Agent] { visibleAgents.filter { !filedIDs.contains($0.id) && !pinnedIDs.contains($0.id) } }
 
     private func roomRow(_ listed: Room) -> some View {
         // Read here, inside the row, so only this row follows the room's words; RoomRow takes only
         // what it shows, so it is drawn again only when that changes, not with every word.
         let room = model.room(listed.id) ?? listed
         let members = room.memberIDs.compactMap { model.agent($0) }
-        let speaker = model.roomSpeakers[room.id].flatMap { model.agent($0) }
+        let writing = model.roomWriters[room.id] ?? []
+        let speakers = (writing.isEmpty ? model.roomSpeakers[room.id].map { [$0] } ?? [] : writing).compactMap { model.agent($0) }
         return RoomRow(
             name: room.name,
             members: members,
-            speaker: speaker,
-            detail: RoomRow.detail(of: room, members: members, speaker: speaker),
+            speakers: speakers,
+            detail: RoomRow.detail(of: room, members: members, speakers: speakers),
             draftPreview: model.draftPreview(for: room.id),
             lastAt: room.messages.last?.createdAt,
             isSelected: model.selectedRoomID == room.id,
@@ -75,9 +87,9 @@ struct Sidebar: View {
         .contextMenu {
             Button("Edit Room…", systemImage: "pencil") { onEditRoom(room) }
             MoveToMenu(memberID: room.id) { renamingFolderID = $0 }
-            Button("Clear Conversation", systemImage: "eraser") { model.clearRoom(room.id) }
+            Button("Clear Conversation…", systemImage: "eraser") { Removal.conversation(in: room, of: model).ask() }
             Divider()
-            Button("Delete Room", systemImage: "trash", role: .destructive) { model.deleteRoom(room.id) }
+            Button("Delete Room…", systemImage: "trash", role: .destructive) { Removal.room(room, from: model).ask() }
         }
     }
 
@@ -109,9 +121,9 @@ struct Sidebar: View {
             Button(agent.isHidden ? "Show in Sidebar" : "Hide from Sidebar", systemImage: agent.isHidden ? "eye" : "eye.slash") {
                 model.setHidden(!agent.isHidden, agent.id)
             }
-            Button("Clear Conversation", systemImage: "eraser") { model.clearConversation(agent.id) }
+            Button("Clear Conversation…", systemImage: "eraser") { Removal.conversation(with: agent, in: model).ask() }
             Divider()
-            Button("Delete Teammate", systemImage: "trash", role: .destructive) { model.deleteAgent(agent.id) }
+            Button("Delete Teammate…", systemImage: "trash", role: .destructive) { Removal.teammate(agent, from: model).ask() }
         }
     }
 
@@ -126,37 +138,23 @@ struct Sidebar: View {
         let waiting = model.attentionItems
         let waitingByAgent = Dictionary(grouping: waiting, by: \.agentID)
         VStack(spacing: 0) {
-            // Title band: traffic lights on the left, new teammate or room on the right.
-            HStack {
-                Spacer()
+            // Keep the window controls and a draggable gap clear of the search field.
+            HStack(spacing: Theme.Header.searchGap) {
+                SearchField(text: $query, onOpenPalette: onOpenPalette)
                 NewMenu(onNewTeammate: onNewTeammate, onNewRoom: onNewRoom) {
                     renamingFolderID = model.addFolder().id
                 }
             }
             .frame(height: Theme.titleBand)
-            .padding(.horizontal, 10)
+            .padding(.leading, Theme.Header.searchLeading)
+            .padding(.trailing, Theme.Conversation.inset)
             .background(WindowDragArea())
-
-            SearchField(text: $query, onOpenPalette: onOpenPalette)
-                .padding(.horizontal, 14)
-                .padding(.bottom, 6)
 
             // A place, not a teammate: up with search, where the window's other places would be.
             NavRow(title: "Library", symbol: "square.grid.2x2", shortcut: "⇧⌘K",
                    help: "Connectors, skills and ready-made teammates", action: onOpenLibrary)
                 .padding(.horizontal, 8)
                 .padding(.bottom, 8)
-
-            // Unified "Waiting for you" strip: zero height when nothing needs the person.
-            if needle.isEmpty {
-                AttentionStrip(
-                    items: waiting,
-                    agents: Dictionary(uniqueKeysWithValues: model.agents.map { ($0.id, $0) })
-                ) { item in
-                    withAnimation(Theme.settle) { model.selectedAgentID = item.agentID }
-                }
-                .equatable()
-            }
 
             ScrollView {
                 LazyVStack(spacing: 2) {
@@ -166,6 +164,8 @@ struct Sidebar: View {
                             ForEach(pinnedAgents) { agent in
                                 PinnedFace(
                                     agent: agent,
+                                    isLead: agent.id == leadAgentID,
+                                    lastPreview: model.messages(for: agent.id).last(where: { !$0.isBlank && $0.activity == nil && $0.contextNote == nil })?.preview,
                                     isWorking: model.isStreaming(agent.id),
                                     isWaiting: model.isWaitingForApproval(agent.id),
                                     waitingCount: waitingByAgent[agent.id]?.count ?? 0,
@@ -177,7 +177,7 @@ struct Sidebar: View {
                                 .contextMenu {
                                     Button("Edit Teammate…", systemImage: "pencil") { onEdit(agent) }
                                     Button("Unpin", systemImage: "pin.slash") { model.setPinned(false, agent.id) }
-                                    Button("Clear Conversation", systemImage: "eraser") { model.clearConversation(agent.id) }
+                                    Button("Clear Conversation…", systemImage: "eraser") { Removal.conversation(with: agent, in: model).ask() }
                                 }
                             }
                         }
@@ -197,7 +197,7 @@ struct Sidebar: View {
                                 ForEach(members, id: \.self) { id in
                                     if let room = visibleRooms.first(where: { $0.id == id }) {
                                         roomRow(room)
-                                    } else if let agent = visibleAgents.first(where: { $0.id == id }), !agent.isPinned {
+                                    } else if let agent = visibleAgents.first(where: { $0.id == id }), !pinnedIDs.contains(agent.id) {
                                         agentRow(agent, waitingItems: waitingByAgent[agent.id] ?? [])
                                     }
                                 }
@@ -239,7 +239,7 @@ struct Sidebar: View {
                             .padding(.top, 24)
                     }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, Theme.Conversation.inset)
                 .animation(Theme.settle, value: model.folders)
             }
             .scrollIndicators(.never)
@@ -262,25 +262,32 @@ struct Sidebar: View {
     }
 }
 
-/// A pinned teammate as a face with its name under it: selected, it sits on the row tint; working
-/// or with news, it says so as its row would.
+/// A pinned teammate as a clean hero card up top: the main Lead carries a subtle amber star badge.
 private struct PinnedFace: View {
-    static let width: CGFloat = 80
+    static let width: CGFloat = 86
     let agent: Agent
+    var isLead = false
+    var lastPreview: String? = nil
     let isWorking: Bool
     let isWaiting: Bool
     var waitingCount = 0
     let unread: Int
     let isSelected: Bool
     @State private var hovering = false
+    @State private var showingPreview = false
+    @State private var hoverTask: Task<Void, Never>?
 
     private var needsAttention: Bool { isWaiting || waitingCount > 0 }
     private var badgeWaitingCount: Int { max(waitingCount, isWaiting ? 1 : 0) }
+    private var previewText: String? {
+        if let lastPreview, !lastPreview.isEmpty { return lastPreview }
+        return agent.role.isEmpty ? nil : agent.role
+    }
 
     var body: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 6) {
             AgentAvatar(
-                agent: agent, size: 52,
+                agent: agent, size: 56,
                 mood: needsAttention ? .idle : isWorking ? .working : .idle,
                 gaze: needsAttention ? CGPoint(x: 0, y: -0.8) : nil
             )
@@ -291,6 +298,14 @@ private struct PinnedFace: View {
                     WorkingBubble(tint: Theme.tint(agent.tint)).offset(x: 6, y: 3)
                 } else if unread > 0 {
                     UnreadBadge(count: unread).offset(x: 4, y: 2)
+                } else if isLead {
+                    Image(systemName: "star.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 17, height: 17)
+                        .background(Theme.tint(.amber), in: Circle())
+                        .overlay(Circle().strokeBorder(Theme.sidebar, lineWidth: 1.5))
+                        .offset(x: 3, y: 2)
                 }
             }
             Text(agent.name)
@@ -299,15 +314,48 @@ private struct PinnedFace: View {
                 .lineLimit(1)
         }
         .frame(width: Self.width)
-        .padding(.vertical, 8)
+        .padding(.vertical, 10)
         .background(
-            isSelected ? Theme.selected : hovering ? Theme.hover : .clear,
-            in: RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
+            (isSelected ? Theme.selected : Theme.hover).shown(when: isSelected || hovering),
+            in: RoundedRectangle(cornerRadius: Theme.Conversation.rowRadius, style: .continuous)
         )
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        .onHover { inside in
+            hovering = inside
+            hoverTask?.cancel()
+            if inside, previewText != nil {
+                hoverTask = Task { @MainActor in
+                    try? await Task.sleep(for: Theme.cardDelay)
+                    if !Task.isCancelled, hovering { showingPreview = true }
+                }
+            } else {
+                showingPreview = false
+            }
+        }
+        .onDisappear { hoverTask?.cancel() }
+        .popover(isPresented: $showingPreview, arrowEdge: .trailing) {
+            if let previewText {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        AgentAvatar(agent: agent, size: 18)
+                        Text(agent.name)
+                            .font(Theme.bodyEmphasis)
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                    }
+                    Text(previewText)
+                        .font(Theme.rowDetail)
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(12)
+                .frame(width: 244, alignment: .leading)
+                .environment(\.avatarsStill, true)
+            }
+        }
         .animation(Theme.quick, value: hovering)
-        .help(agent.role.isEmpty ? agent.name : "\(agent.name) · \(agent.role)")
+        .gazeBlock()
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
     }
@@ -382,7 +430,7 @@ private struct NavRow: View {
             .padding(.horizontal, 10)
             .frame(height: 32)
             .background(
-                hovering ? Theme.hover : .clear,
+                Theme.hover.shown(when: hovering),
                 in: RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
             )
             .contentShape(Rectangle())
@@ -407,7 +455,7 @@ private struct FooterRow<Content: View>: View {
                 .padding(.horizontal, 10)
                 .frame(height: 48)
                 .background(
-                    hovering ? Theme.hover : .clear,
+                    Theme.hover.shown(when: hovering),
                     in: RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
                 )
                 .contentShape(Rectangle())
@@ -427,7 +475,7 @@ struct RowBackground: View {
     let pill: Namespace.ID?
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Theme.Conversation.rowRadius, style: .continuous)
         if selected {
             if let pill {
                 shape.fill(Theme.selected).matchedGeometryEffect(id: "selection", in: pill)
@@ -509,8 +557,8 @@ private struct SearchField: View {
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: 32)
-        .background(Theme.raised.opacity(focused ? 1 : 0.7), in: RoundedRectangle(cornerRadius: 9))
+        .frame(height: Theme.Header.searchHeight)
+        .floatingCapsule(border: focused ? Theme.focusRing : Theme.hairlineStrong)
         .animation(Theme.quick, value: focused)
     }
 }

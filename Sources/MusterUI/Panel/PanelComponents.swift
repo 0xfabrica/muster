@@ -1,5 +1,16 @@
 import SwiftUI
 
+extension View {
+    /// The ground of a group in the panel: a step lighter than the panel, with an outline, so a
+    /// list reads as one table. Clipped, so a lit row keeps to the rounded corners.
+    func panelCard(radius: CGFloat = 12) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return background(Theme.composer)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Theme.hairlineStrong, lineWidth: 1).allowsHitTesting(false))
+    }
+}
+
 /// A titled group of rows on one rounded ground, with hairlines between them, as System Settings
 /// lays out a list. Its action is a quiet word at the title's end.
 struct PanelSection<Content: View>: View {
@@ -23,7 +34,7 @@ struct PanelSection<Content: View>: View {
             }
             .padding(.horizontal, 4)
             _VariadicView.Tree(Separated()) { content }
-                .background(Theme.raised.opacity(0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .panelCard()
         }
     }
 
@@ -70,7 +81,7 @@ struct PanelRow<Trailing: View, Icon: View>: View {
             icon.frame(width: 18)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(monospaced ? Theme.codeLine : Theme.rowTitle)
+                    .font(monospaced ? Theme.codeLine : Theme.Conversation.name)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                     .truncationMode(truncation)
@@ -84,7 +95,7 @@ struct PanelRow<Trailing: View, Icon: View>: View {
             Spacer(minLength: 6)
             if let detail {
                 Text(detail)
-                    .font(Theme.rowDetail)
+                    .font(Theme.Conversation.detail)
                     .foregroundStyle(Theme.tertiary)
                     .lineLimit(1)
                     .layoutPriority(1)
@@ -93,7 +104,7 @@ struct PanelRow<Trailing: View, Icon: View>: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, subtitle == nil ? 0 : 7)
-        .frame(minHeight: 36)
+        .frame(minHeight: Theme.Conversation.panelRowHeight)
         .contentShape(Rectangle())
     }
 }
@@ -140,7 +151,7 @@ struct PanelButtonRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: Theme.Conversation.panelActionGap) {
                 if let symbol {
                     Image(systemName: symbol)
                         .font(Theme.Glyph.panelRow)
@@ -148,13 +159,15 @@ struct PanelButtonRow: View {
                         .frame(width: 18)
                 }
                 Text(title)
-                    .font(Theme.rowTitle)
+                    .font(Theme.Conversation.name)
                     .foregroundStyle(symbol == nil ? Theme.secondary : Theme.text)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
                 if let value {
                     Text(value)
-                        .font(Theme.rowDetail)
+                        .font(Theme.Conversation.detail)
                         .foregroundStyle(Theme.tertiary)
                         .lineLimit(1)
                 }
@@ -163,8 +176,8 @@ struct PanelButtonRow: View {
                     .foregroundStyle(Theme.tertiary)
             }
             .padding(.horizontal, 12)
-            .frame(minHeight: 36)
-            .background(hovering ? Theme.hover : .clear)
+            .frame(minHeight: Theme.Conversation.panelRowHeight)
+            .background(Theme.hover.shown(when: hovering))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
@@ -181,7 +194,7 @@ struct Hint: View {
 
     var body: some View {
         Text(text)
-            .font(Theme.rowDetail)
+            .font(Theme.Conversation.detail)
             .foregroundStyle(Theme.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
@@ -202,28 +215,40 @@ struct PanelField: View {
                 .padding(.leading, 4)
             TextField(title, text: $text, prompt: Text(prompt))
                 .textFieldStyle(.plain)
-                .font(Theme.rowTitle)
+                .font(Theme.Conversation.name)
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 12)
                 .frame(height: 34)
-                .background(Theme.raised.opacity(0.7), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .panelCard(radius: 10)
         }
     }
 }
 
-struct PanelGroup<Content: View>: View {
+struct PanelGroup<Content: View, Accessory: View>: View {
     let title: String
     @ViewBuilder let content: Content
+    /// A quiet control at the title's end.
+    @ViewBuilder let accessory: Accessory
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(Theme.panelHeading)
-                .foregroundStyle(Theme.secondary)
-                .padding(.leading, 4)
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(Theme.panelHeading)
+                    .foregroundStyle(Theme.secondary)
+                Spacer(minLength: 6)
+                accessory
+            }
+            .padding(.horizontal, 4)
             VStack(spacing: 0) { content }
-                .background(Theme.raised.opacity(0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .panelCard()
         }
+    }
+}
+
+extension PanelGroup where Accessory == EmptyView {
+    init(title: String, @ViewBuilder content: () -> Content) {
+        self.init(title: title, content: content) { EmptyView() }
     }
 }
 
@@ -233,7 +258,8 @@ struct PanelDivider: View {
     }
 }
 
-/// A row that opens something: its icon, name, a count or value, and a chevron.
+/// A row that opens something: its icon, name, a count or value, and a chevron. The name is always
+/// whole; the value is the one that shortens when the panel is narrow.
 struct PanelLinkRow: View {
     let symbol: String
     let title: String
@@ -249,20 +275,22 @@ struct PanelLinkRow: View {
                     .foregroundStyle(Theme.secondary)
                     .frame(width: 18)
                 Text(title)
-                    .font(Theme.rowTitle)
+                    .font(Theme.Conversation.name)
                     .foregroundStyle(Theme.text)
+                    .fixedSize()
                 Spacer(minLength: 6)
                 Text(value)
-                    .font(Theme.rowDetail)
+                    .font(Theme.Conversation.detail)
                     .foregroundStyle(Theme.tertiary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 Image(systemName: "chevron.right")
                     .font(Theme.Glyph.chevron)
                     .foregroundStyle(Theme.tertiary)
             }
             .padding(.horizontal, 12)
             .frame(height: 38)
-            .background(hovering ? Theme.hover : .clear)
+            .background(Theme.hover.shown(when: hovering))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
@@ -283,19 +311,26 @@ struct PanelMenuRow<Items: View>: View {
                 .foregroundStyle(Theme.secondary)
                 .frame(width: 18)
             Text(title)
-                .font(Theme.rowTitle)
+                .font(Theme.Conversation.name)
                 .foregroundStyle(Theme.text)
-            Spacer(minLength: 6)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 8)
             Menu { items } label: {
                 HStack(spacing: 4) {
-                    Text(value).font(Theme.rowDetail).foregroundStyle(Theme.secondary).lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(Theme.Glyph.chevron).foregroundStyle(Theme.tertiary)
+                    Text(value)
+                        .font(Theme.Conversation.detail)
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(Theme.Glyph.chevron)
+                        .foregroundStyle(Theme.tertiary)
                 }
             }
             .menuStyle(.button)
             .buttonStyle(.quiet)
             .menuIndicator(.hidden)
-            .fixedSize()
             .clickable()
         }
         .padding(.horizontal, 12)
@@ -315,7 +350,7 @@ private struct PanelToggleRow: View {
                 .foregroundStyle(Theme.secondary)
                 .frame(width: 18)
             Text(title)
-                .font(Theme.rowTitle)
+                .font(Theme.Conversation.name)
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 6)
             Toggle("", isOn: $isOn)

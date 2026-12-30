@@ -1,6 +1,7 @@
 // Renders the real window with the demo crew to a PNG, without screen-recording permission:
 //   swift run MusterSnapshot out.png [--dark] [--size 1180x760] [--agent 0] [--draft "text"] [--reply] [--plan] [--computer] [--hand-over] [--vault [--cards]] [--login] [--hold] [--chat-apps]
 import AppKit
+import AVFoundation
 import MusterCore
 import MusterUI
 import SwiftUI
@@ -30,6 +31,183 @@ guard arguments.count > 1 else {
 func value(after flag: String) -> String? {
     guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
     return arguments[index + 1]
+}
+
+if arguments.contains("--live-bench") {
+    let warmIterations = max(30, Int(value(after: "--iterations") ?? "") ?? 35)
+    let fm = FileManager.default
+    let benchRoot = fm.temporaryDirectory.appendingPathComponent("muster-live-bench-\(UUID().uuidString)")
+    try fm.createDirectory(at: benchRoot, withIntermediateDirectories: true)
+
+    // Helper: compile a minimal harmless native Cocoa app bundle with a regular activation policy
+    // so NSWorkspace launches, activates, and reports it as frontmostApplication deterministically.
+    func buildDisposableApp(name: String, bundleID: String) throws -> URL {
+        let appURL = benchRoot.appendingPathComponent("\(name).app")
+        let contents = appURL.appendingPathComponent("Contents")
+        let macOSDir = contents.appendingPathComponent("MacOS")
+        try fm.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+
+        let src = benchRoot.appendingPathComponent("\(name).swift")
+        let code = """
+        import AppKit
+        final class BenchDelegate: NSObject, NSApplicationDelegate {
+            var window: NSWindow?
+            func applicationDidFinishLaunching(_ notification: Notification) {
+                let w = NSWindow(
+                    contentRect: NSRect(x: 40, y: 40, width: 180, height: 80),
+                    styleMask: [.titled],
+                    backing: .buffered,
+                    defer: false
+                )
+                w.title = "\(name)"
+                w.orderFrontRegardless()
+                window = w
+            }
+        }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let delegate = BenchDelegate()
+        app.delegate = delegate
+        app.run()
+        """
+        try code.write(to: src, atomically: true, encoding: .utf8)
+
+        let bin = macOSDir.appendingPathComponent(name)
+        let compile = Process()
+        compile.executableURL = URL(fileURLWithPath: "/usr/bin/swiftc")
+        compile.arguments = [src.path, "-o", bin.path]
+        try compile.run()
+        compile.waitUntilExit()
+        guard compile.terminationStatus == 0 else {
+            throw NSError(domain: "MusterLiveBench", code: Int(compile.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "swiftc failed building \(name)"])
+        }
+
+        let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>CFBundleExecutable</key><string>\(name)</string>
+            <key>CFBundleIdentifier</key><string>\(bundleID)</string>
+            <key>CFBundleName</key><string>\(name)</string>
+            <key>CFBundleDisplayName</key><string>\(name)</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>LSUIElement</key><false/>
+        </dict>
+        </plist>
+        """
+        try plist.write(to: contents.appendingPathComponent("Info.plist"), atomically: true, encoding: .utf8)
+        return appURL
+    }
+
+    let idA = "com.muster.bench.liveA.\(UUID().uuidString.prefix(6))"
+    let idB = "com.muster.bench.liveB.\(UUID().uuidString.prefix(6))"
+    let nameA = "MusterBenchAlpha"
+    let nameB = "MusterBenchBeta"
+    _ = try buildDisposableApp(name: nameA, bundleID: idA)
+    _ = try buildDisposableApp(name: nameB, bundleID: idB)
+
+    let tracker = LiveLatencyTracker(limit: 500)
+    let launcher = WorkspaceAppLauncher(cacheTTL: 60, extraSearchDirectories: [benchRoot])
+
+    var benchDone = false
+    Task { @MainActor in
+        defer {
+            for bid in [idA, idB] {
+                for running in NSRunningApplication.runningApplications(withBundleIdentifier: bid) {
+                    if !running.terminate() { _ = running.forceTerminate() }
+                }
+            }
+            try? fm.removeItem(at: benchRoot)
+            benchDone = true
+        }
+
+        // 1. Real disposable .app NSWorkspace cold starts (both apps) + warm switches (N iterations).
+        for coldName in [nameA, nameB] {
+            let t0 = LiveLatencyTracker.monotonicNanos()
+            let parsed = LiveCommandParser.parseFinal("Abre \(coldName)", hasActiveTask: false)
+            let tDec = LiveLatencyTracker.monotonicNanos()
+            let decMs = LiveLatencyTracker.millis(from: t0, to: tDec)
+            if case let .openOrFocusApp(query, _) = parsed {
+                let outcome = await launcher.openOrFocus(query: query, confirmTimeout: 3.0)
+                let tEnd = LiveLatencyTracker.monotonicNanos()
+                switch outcome {
+                case let .opened(_, coldStart, confirmed, dispatchMs, confirmMs):
+                    tracker.record(LiveLatencySample(
+                        kind: .localOpenApp,
+                        source: .disposableAppWorkspace,
+                        coldStart: coldStart,
+                        decisionMs: decMs,
+                        dispatchMs: dispatchMs,
+                        confirmationMs: confirmMs,
+                        totalMs: LiveLatencyTracker.millis(from: t0, to: tEnd),
+                        succeeded: confirmed
+                    ))
+                default:
+                    tracker.record(LiveLatencySample(
+                        kind: .localOpenApp,
+                        source: .disposableAppWorkspace,
+                        coldStart: true,
+                        decisionMs: decMs,
+                        totalMs: LiveLatencyTracker.millis(from: t0, to: tEnd),
+                        succeeded: false,
+                        errorKind: "coldLaunchFailed"
+                    ))
+                }
+            }
+        }
+
+        for i in 0..<warmIterations {
+            let target = (i % 2 == 0) ? nameA : nameB
+            let utterance = (i % 2 == 0) ? "Vuelve a \(target)" : "Ahora abre \(target)"
+            let t0 = LiveLatencyTracker.monotonicNanos()
+            let parsed = LiveCommandParser.parseFinal(utterance, hasActiveTask: false)
+            let tDec = LiveLatencyTracker.monotonicNanos()
+            let decMs = LiveLatencyTracker.millis(from: t0, to: tDec)
+            if case let .openOrFocusApp(query, isSwitch) = parsed {
+                let outcome = await launcher.openOrFocus(query: query, confirmTimeout: 2.0)
+                let tEnd = LiveLatencyTracker.monotonicNanos()
+                switch outcome {
+                case let .opened(_, coldStart, confirmed, dispatchMs, confirmMs):
+                    tracker.record(LiveLatencySample(
+                        kind: isSwitch ? .localSwitchApp : .localOpenApp,
+                        source: .disposableAppWorkspace,
+                        coldStart: coldStart,
+                        decisionMs: decMs,
+                        dispatchMs: dispatchMs,
+                        confirmationMs: confirmMs,
+                        totalMs: LiveLatencyTracker.millis(from: t0, to: tEnd),
+                        succeeded: confirmed
+                    ))
+                default:
+                    tracker.record(LiveLatencySample(
+                        kind: isSwitch ? .localSwitchApp : .localOpenApp,
+                        source: .disposableAppWorkspace,
+                        coldStart: false,
+                        decisionMs: decMs,
+                        totalMs: LiveLatencyTracker.millis(from: t0, to: tEnd),
+                        succeeded: false,
+                        errorKind: "warmSwitchFailed"
+                    ))
+                }
+            }
+        }
+
+        let cold = tracker.summary(source: .disposableAppWorkspace, coldStart: true)
+        let warm = tracker.summary(source: .disposableAppWorkspace, coldStart: false)
+        print(String(format: "live-bench [disposableAppWorkspace cold]: count=%d ok=%d err=%d min=%.1fms p50=%.1fms p95=%.1fms max=%.1fms decision=%.2fms dispatch=%.1fms confirm=%.1fms",
+                     cold.count, cold.successCount, cold.errorCount, cold.minMs, cold.p50Ms, cold.p95Ms, cold.maxMs, cold.meanDecisionMs, cold.meanDispatchMs, cold.meanConfirmationMs))
+        print(String(format: "live-bench [disposableAppWorkspace warm]: count=%d ok=%d err=%d min=%.1fms p50=%.1fms p95=%.1fms max=%.1fms decision=%.2fms dispatch=%.1fms confirm=%.1fms",
+                     warm.count, warm.successCount, warm.errorCount, warm.minMs, warm.p50Ms, warm.p95Ms, warm.maxMs, warm.meanDecisionMs, warm.meanDispatchMs, warm.meanConfirmationMs))
+        print("live-bench [note]: disposableAppWorkspace measures real macOS NSWorkspace launch/focus + parser decision; live microphone capture/endpointing is hardware-dependent and not simulated here.")
+    }
+
+    let deadline = Date().addingTimeInterval(60)
+    while !benchDone && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    exit(benchDone ? 0 : 1)
 }
 
 let output = URL(fileURLWithPath: arguments[1])
@@ -205,7 +383,73 @@ if arguments.contains("--rich"), let lead = demo.agents.first {
         ]
     }
 }
-// --attention: Waiting-for-you strip populated across Lead (needs decision), Rentals (approval), and Inbox (choice).
+// --table: a reply with a table of long paths and sentences, then one with many columns.
+// --table-reader: the first one, opened in its sheet.
+let longTable = (
+    header: ["File:line", "Text", "Fix"],
+    rows: [
+        ["src/app/terms/page.tsx:74", "“Lets you use the travel companion while the trip lasts”", "Reword"],
+        ["src/app/legal/dpa/page.tsx:97", "“…managed by the assistant on behalf of the property”", "Reword"],
+        ["src/content/changelog/2026-09-07-payments-documents-access.tsx:28", "“The companion now answers with the documents you upload, and says which one it read”", "Keep"],
+        ["backend/app/routers/telegram.py:462", "“👋 Hi, I am your travel companion”", "Reword"],
+        ["backend/app/rag/document_judgments.py:121", "“The document does not say”", "Keep"],
+    ]
+)
+if arguments.contains("--table"), let lead = demo.agents.first {
+    let wide = TableExport.markdown(
+        header: ["Villa", "Town", "Guests", "Rooms", "Night", "Cleaning", "Deposit", "Check-in", "Check-out", "Contact", "Notes"],
+        rows: [["Olivar", "Deià", "8", "4", "€420", "€90", "€500", "16:00", "11:00", "Lucía Ferrer", "The gate code changes every Monday"],
+               ["Pinar", "Sóller", "6", "3", "€310", "€70", "€400", "15:00", "10:00", "Marc Vidal", "Parking for two cars"]]
+    )
+    demo.updateConversation(for: lead.id) { conversation in
+        conversation.messages = [
+            ChatMessage(role: .user, content: "where do we still say travel companion?", createdAt: now),
+            ChatMessage(role: .assistant, content: "**5 texts** left in 5 files.\n\n" + TableExport.markdown(header: longTable.header, rows: longTable.rows), createdAt: now),
+            ChatMessage(role: .assistant, content: wide, createdAt: now),
+        ]
+    }
+}
+// --linked-table: a long answer whose table names a file, as a link, in every row.
+if arguments.contains("--linked-table"), let lead = demo.agents.first {
+    let rows = (1...11).map { row in
+        ["[src/content/changelog/2026-09-07-payments-\(row).tsx](https://example.com/\(row)):\(row * 7)",
+         "“Lets you set up a travel companion with artificial intelligence that answers guests through a link, QR or widget \(row)”",
+         "“Lets you set up an AI agent that answers guests through a link, QR or widget \(row)”"]
+    }
+    let list = (1...6).map { "- [`src/lib/property\($0).ts`](https://example.com/l\($0)):9: the pattern that knows the old greeting, kept so saved data still reads." }.joined(separator: "\n")
+    demo.updateConversation(for: lead.id) { conversation in
+        conversation.messages = (1...3).flatMap { _ in [
+            ChatMessage(role: .user, content: "where do we still say travel companion?", createdAt: now),
+            ChatMessage(role: .assistant, content: "**11 texts** left in 7 files.\n\n" + TableExport.markdown(header: ["File:line", "Text", "Fix"], rows: rows) + "\n\n**These stay:**\n\n" + list + "\n\nNo test fixes them. Shall I apply the 11 as they are?", createdAt: now),
+        ] }
+    }
+}
+// --tools [--open]: searches, a file and calls to GitHub, one of them failed; --open unfolds them.
+if arguments.contains("--tools"), let lead = demo.agents.first {
+    let github = demo.connectors.first { $0.templateID == "github" }?.name ?? "GitHub"
+    let step = { (activity: Activity) in ChatMessage(role: .assistant, content: "", createdAt: now, activity: activity) }
+    let asked = #"{"owner":"fabrica","repo":"fleet","state":"open","perPage":50}"#
+    demo.updateConversation(for: lead.id) { conversation in
+        conversation.messages = [
+            ChatMessage(role: .user, content: "what is open in the repo?", createdAt: now),
+            step(Activity(kind: .search, subject: #"Load more|PICKER_MAX|max-h-72|property_ids|coverage\?ids"#, status: .done)),
+            step(Activity(kind: .search, subject: "to_thread|AsyncClient", status: .done)),
+            step(Activity(kind: .read, subject: "app/public_images.py", status: .done)),
+            step(Activity(kind: .command, subject: "git log --oneline --since=2026-12-18", status: .done, output: "9a4c81e Retry SEPA")),
+            step(Activity(kind: .connector, subject: "search_pull_requests", status: .done,
+                          output: #"{"total_count":5,"items":[{"number":228,"title":"CI: test everything since the last green","state":"closed"},{"number":227,"title":"Retry SEPA with backoff","state":"closed"},{"number":226,"title":"Remind late payers","state":"open"}]}"#,
+                          app: github, arguments: #"{"perPage":30,"query":"repo:fabrica/fleet is:pr created:>=2026-12-18"}"#)),
+            step(Activity(kind: .connector, subject: "list_pull_requests", status: .failed,
+                          output: "validating /properties/state: enum: OPEN does not equal any of: [open closed all]", app: github, arguments: asked)),
+            step(Activity(kind: .connector, subject: "list_pull_requests", status: .done, output: "[]", app: github, arguments: asked)),
+            step(Activity(kind: .connector, subject: "merge_pull_request", status: .failed,
+                          output: "Pull request #226 is not mergeable: 1 review is still required by the branch rules", app: github, arguments: asked)),
+            step(Activity(kind: .schedule, subject: "Chase late payers", status: .done, output: "Weekdays at 9:00")),
+            ChatMessage(role: .assistant, content: "One pull request is open: **#226**, the reminder for late payers.", createdAt: now),
+        ]
+    }
+}
+// --attention: Waiting badges and labels populated across Lead (needs decision), Rentals (approval), and Inbox (choice).
 if arguments.contains("--ship-pr"), let fleet = demo.agents.first(where: { $0.name == "Fleet" }),
    let rentals = demo.agents.first(where: { $0.name == "Rentals" }) {
     demo.updateConversation(for: fleet.id) { conversation in
@@ -285,6 +529,105 @@ if arguments.contains("--computer-assigned"), !demo.agents.isEmpty {
     ]
 }
 // --html: a reply with a page in it, previewed in place.
+if arguments.contains("--harness"), let lead = demo.agents.first {
+    demo.updateConversation(for: lead.id) { conversation in
+        let patch = """
+        @@ -12,4 +12,5 @@ func plan() {
+         let queue = Queue()
+        -queue.submit(job)
+        +guard !queue.contains(job) else { return }
+        +queue.submit(job, priority: .normal)
+         }
+        """
+        let output = (1...48).map { "Checking module \($0)" }.joined(separator: "\n")
+        var command = Activity(kind: .command, subject: "swift test --filter QueueTests", status: .failed,
+                               output: output + "\nQueueTests.swift:23: error: expected one scheduled job")
+        command.commandExitCode = 1
+        conversation.messages.append(ChatMessage(role: .assistant, content: "", createdAt: now, activity: command))
+        conversation.messages.append(ChatMessage(role: .assistant, content: "", createdAt: now, activity:
+            Activity(kind: .edit, subject: "Sources/Queue.swift", status: .done, output: patch)))
+        conversation.messages.append(ChatMessage(role: .assistant, content: """
+        The queue now skips duplicate jobs. Here’s the regression test.
+
+        ```swift
+        func testDuplicateJobs() {
+            let queue = Queue()
+            let job = Job(name: "Render")
+            queue.submit(job)
+            queue.submit(job)
+            XCTAssertEqual(queue.count, 1)
+        }
+        ```
+        """, createdAt: now))
+    }
+}
+if arguments.contains("--drive-history"), let lead = demo.agents.first {
+    let app = "Google Chrome"
+    let read = Activity(kind: .lookAt, subject: app, status: .done,
+        output: "window “Search results”\n group “Search results”\n toolbar [e1]\n button “Back” [e2]", app: app,
+        desktopConsent: DesktopConsentDetail(purpose: .readWindow, appName: app,
+            windowTitle: "Stays in Málaga - Google Chrome", documentIdentity: "https://example.org/search?q=malaga&tracking=long-identifier&dates=17-20&locale=en&source=search",
+            scopeSummary: "Accessibility text & controls", durationSummary: "This Live session"))
+    let click = Activity(kind: .operate, subject: "Click link “Stays in Málaga https://example.org/search”",
+                         status: .done, output: "Completed Drive action: Click link (3 events).", app: app)
+    let failed = Activity(kind: .operate, subject: "Click button “Search”", status: .failed,
+                          output: "The date picker is still open.", app: app)
+    demo.updateConversation(for: lead.id) { conversation in
+        conversation.messages.append(ChatMessage(role: .user, content: "Check stays in Málaga", createdAt: now))
+        for activity in [read, click, read, click, failed, read, click] {
+            conversation.messages.append(ChatMessage(role: .assistant, content: "", createdAt: now, activity: activity))
+        }
+    }
+}
+if arguments.contains("--renders"), let lead = demo.agents.first {
+    demo.updateConversation(for: lead.id) { conversation in
+        conversation.messages.append(ChatMessage(role: .assistant, content: """
+        ## Campaign results
+        The short cut drew the most views.
+
+        | Version | Views | Completion |
+        | --- | --- | --- |
+        | Trailer | 8,200 | 64% |
+        | Short cut | 12,450 | 81% |
+        | Interview | 980 | 72% |
+
+        ```swift
+        let ranked = clips.sorted { $0.views > $1.views }
+        for clip in ranked {
+            print(clip.title)
+        }
+        ```
+        """, createdAt: now))
+    }
+}
+// --studio folder: pictures and videos a teammate made, from the files in that folder; with
+// --approval, the card that asks before making one.
+let studio = value(after: "--studio").map { URL(fileURLWithPath: $0) }
+let studioFiles = studio.map { ((try? FileManager.default.contentsOfDirectory(atPath: $0.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted() } ?? []
+if studio != nil, let lead = demo.agents.first {
+    demo.updateConversation(for: lead.id) { conversation in
+        conversation.messages = [ChatMessage(role: .user, content: "make the hero for the summer launch, then cut the reel", createdAt: now)]
+        for (index, name) in studioFiles.enumerated() {
+            if index == 0 {
+                var made = Activity(kind: .picture, subject: "Villa Olivar at golden hour, pool in front, warm light, 35 mm", status: .done, app: "Nano Banana 3")
+                made.files = ["media/\(name)"]
+                conversation.messages.append(ChatMessage(role: .assistant, content: "", createdAt: now, activity: made))
+            } else {
+                conversation.messages.append(ChatMessage(role: .assistant, content: "![\(name)](media/\(name))", createdAt: now))
+            }
+        }
+        conversation.loadedTools = ["make_image"]
+    }
+}
+if arguments.contains("--media"), let lead = demo.agents.first {
+    demo.updateConversation(for: lead.id) { conversation in
+        conversation.messages.append(ChatMessage(role: .assistant, content: """
+        ![Opening frame](https://example.invalid/frame.png)
+
+        [Launch reel](https://example.invalid/reel.mp4)
+        """, createdAt: now))
+    }
+}
 if arguments.contains("--html"), let lead = demo.agents.first {
     demo.updateConversation(for: lead.id) { conversation in
         conversation.messages.append(ChatMessage(role: .user, content: "show me the welcome banner before it goes out", createdAt: now))
@@ -372,11 +715,19 @@ if showsContext {
         conversation.messages.append(ChatMessage(role: .assistant, content: "", createdAt: now, contextNote: ContextNote(kind: .cleared, count: 6)))
     }
 }
+// --room-memory: a teammate saves something in the room, longer than its line.
+if arguments.contains("--room-memory"), let index = demo.rooms.indices.first, let lead = demo.agents.first {
+    demo.rooms[index].messages.append(ChatMessage(role: .assistant, content: "Noted, two options from now on.", author: lead.id))
+    demo.rooms[index].messages.append(ChatMessage(role: .assistant, content: "", author: lead.id, activity: Activity(
+        kind: .remember, subject: "Marta picks venues herself: bring two options with the price per night and what is left of the budget, never more than two, and never book first.",
+        status: .done, output: "Shared with the crew"
+    )))
+}
 // --mention-you: a teammate names the person in the room, marked as theirs.
 if arguments.contains("--mention-you"), let index = demo.rooms.indices.first, let lead = demo.agents.first {
     demo.userName = "Marta Ruiz"
     demo.rooms[index].messages.append(ChatMessage(
-        role: .assistant, content: "@Marta Ruiz the villa is booked for Friday; I need your yes on the deposit.",
+        role: .assistant, content: "@Marta Ruiz @Rentals the villa is booked for Friday, as in [the contract](https://example.com/contract); I need your yes on the deposit.",
         createdAt: now, author: lead.id
     ))
 }
@@ -404,6 +755,148 @@ if arguments.contains("--accounts") {
         GoogleAccount(email: "marta@villaolivar.es", scopes: all, apps: [.gmail, .calendar, .drive, .sheets]), dad,
     ])
     if let inbox = demo.agents.firstIndex(where: { $0.name == "Inbox" }) { demo.agents[inbox].googleAccountID = dad.id }
+}
+if (arguments.contains("--computer") && !arguments.contains("--island") && !arguments.contains("--quick-ask") && !arguments.contains("--mac-apps")) || arguments.contains("--hand-over") || arguments.contains("--login"),
+   let lead = demo.agents.first {
+    demo.updateConversation(for: lead.id) {
+        $0.loadedTools = ["look_at_app", "click_in_app", "hand_over", "ask_for_login"]
+    }
+}
+let desktopConsentKind = value(after: "--desktop-consent")
+if desktopConsentKind != nil, let lead = demo.agents.first {
+    demo.computerUse = true
+    demo.updateConversation(for: lead.id) { conversation in
+        conversation.messages = []
+        conversation.loadedTools = ["look_at_app", "capture_window"]
+    }
+}
+if arguments.contains("--quick-ask-text-only"), let deepSeek = demo.providers.first(where: { $0.brand == "deepseek" }) {
+    demo.agents[0].providerID = deepSeek.id
+    demo.agents[0].model = deepSeek.defaultModel
+}
+if arguments.contains("--quick-ask-chat-only") {
+    demo.agents[0].providerID = LocalBrain.openCode.providerID
+}
+if arguments.contains("--exchange"), let lead = demo.agents.first, demo.agents.count > 1 {
+    let target = demo.agents[1]
+    let request = """
+    Take over our daily X posts and replies for @studio_notes.
+
+    Research brief:
+    - Focus on short, practical insights in plain language.
+    - Active accounts to watch: @studio_news, @weekend_notes, @host_diary.
+    - Avoid hype or robotic phrasing.
+
+    What to set up now:
+    1. Prepare three reply drafts with links to the original posts.
+    2. Schedule two weekday routines (daily post at 09:00 and daily replies at 11:00).
+    """
+    let reply = """
+    Takeover complete. I scheduled both weekday routines (daily post at 09:00 and daily replies at 11:00) and left three reply drafts in my chat ready for review.
+    """
+    let transfer = RoutineHandoff(
+        paused: ["Weekly X posts"],
+        scheduled: ["Daily X post · Weekdays at 09:00", "Daily X replies · Weekdays at 11:00"],
+        problem: nil
+    )
+    var handoff = Handoff(teammateID: target.id, request: request, reply: reply)
+    handoff.outcome = HandoffOutcome(.done)
+    handoff.routineHandoff = transfer
+    let card = ChatMessage(role: .assistant, content: "", createdAt: now, handoff: handoff)
+    demo.updateConversation(for: lead.id) { chat in
+        chat.messages.insert(card, at: 0)
+    }
+}
+if arguments.contains("--link-badges"), let lead = demo.agents.first {
+    let shipped = ShipPR(
+        repo: "fabrica/site", number: 238, title: "Comparison page refresh",
+        summary: "Adds structured comparison tables and localized copy.",
+        sha: "9f3c1ab", status: .shipped
+    )
+    let waiting = ShipPR(
+        repo: "fabrica/site", number: 247, title: "SEO fixes from site audit",
+        summary: "Updates canonical tags, sitemap links and VAT labels.",
+        sha: "e41d0e2", status: .pending
+    )
+    let reply = """
+    The content PR is open and passing checks: [PR #248](https://github.com/fabrica/site/pull/248).
+
+    What I checked:
+    - Live preview ready on [Vercel deployment](https://fabrica-site.vercel.app/compare) and [Stripe Tax docs](https://docs.stripe.com/tax).
+    - Earlier [PR #238](https://github.com/fabrica/site/pull/238) is already merged, and [PR #247](https://github.com/fabrica/site/pull/247) is waiting on your OK.
+    - Also verified the [X launch thread](https://x.com/studio_notes/status/12345) and [studio demo](https://studio-notes.example/demo).
+    """
+    demo.updateConversation(for: lead.id) { chat in
+        chat.messages = [
+            ChatMessage(role: .user, content: "Where do the PRs and previews stand?", createdAt: now),
+            ChatMessage(role: .assistant, content: "", createdAt: now, shipPR: shipped),
+            ChatMessage(role: .assistant, content: "", createdAt: now, shipPR: waiting),
+            ChatMessage(role: .assistant, content: reply, createdAt: now),
+        ]
+    }
+}
+if arguments.contains("--panel-work"), let lead = demo.agents.first {
+    let earlier = now.addingTimeInterval(-3 * 86_400)
+    demo.updateConversation(for: lead.id) { chat in
+        chat.messages.append(contentsOf: [
+            ChatMessage(role: .assistant, content: "", createdAt: earlier, activity: Activity(kind: .write, subject: "question-map.md", status: .done)),
+            ChatMessage(role: .assistant, content: "", createdAt: earlier, activity: Activity(kind: .write, subject: "2026-12-25-site-audit.md", status: .done)),
+            ChatMessage(role: .assistant, content: "", createdAt: earlier, activity: Activity(kind: .write, subject: "ideas-board.md", status: .done)),
+            ChatMessage(role: .assistant, content: "", createdAt: now, document: WorkDocument(title: "Q1 launch brief", path: "q1-launch-brief.md", preview: "Summary")),
+            ChatMessage(role: .assistant, content: "", createdAt: now, table: DataTable(title: "Weekly channel metrics", columns: ["Channel", "Replies"], rows: [["X", "14"]])),
+        ])
+    }
+}
+if arguments.contains("--edit-message"), arguments.contains("--attachments"), let lead = demo.agents.first {
+    let source = ChatMessage(role: .assistant, content: "Which report should I use?", createdAt: now)
+    var question = ChatMessage(role: .user, content: "Compare April with March.", createdAt: now,
+                               replyTo: Quote(messageID: source.id, author: lead.name, text: source.content))
+    question.attachments = [.file(agentID: lead.id, path: "Attachments/Quarterly booking report.csv")]
+    demo.updateConversation(for: lead.id) { chat in
+        chat.messages = [source, question, ChatMessage(role: .assistant, content: "Here are the changes.", createdAt: now)]
+    }
+}
+if arguments.contains("--post-drafts"), let lead = demo.agents.first {
+    let drafts = [
+        ("studio_news", "What do you wish you had known before opening a second studio?", "I would have tested the handover first. Let somebody else open the studio for a week and write down every question they have."),
+        ("weekend_notes", "How do you decide which bookings to take during a busy weekend?", "I start with the calendar, then check whether the team can turn the place around without rushing."),
+        ("host_diary", "Which detail do your guests ask about most?", "The entrance. A photo of the right door has saved us a surprising number of late calls.")
+    ]
+    var pausedActivity = Activity(kind: .schedule, subject: "Weekly X posts", status: .done, output: "Mondays at 09:00")
+    pausedActivity.routineChange = .paused
+    var scheduledActivity = Activity(kind: .schedule, subject: "Daily X replies", status: .done, output: "Weekdays at 11:00")
+    scheduledActivity.routineChange = .scheduled
+    var handoffMsg: ChatMessage?
+    if demo.agents.count > 1 {
+        var handoff = Handoff(teammateID: demo.agents[1].id, request: "Take over X posts and replies.", reply: "Done.")
+        handoff.routineHandoff = RoutineHandoff(paused: ["Weekly X posts"], scheduled: ["Daily X replies · Weekdays at 11:00"])
+        handoffMsg = ChatMessage(role: .assistant, content: "", createdAt: now, handoff: handoff)
+    }
+    demo.updateConversation(for: lead.id) { chat in
+        chat.messages = [ChatMessage(role: .user, content: "Prepare three replies for review.", createdAt: now)]
+        if let handoffMsg { chat.messages.append(handoffMsg) }
+        chat.messages.append(ChatMessage(role: .assistant, content: "", createdAt: now, activity: pausedActivity))
+        chat.messages.append(ChatMessage(role: .assistant, content: "", createdAt: now, activity: scheduledActivity))
+        chat.messages.append(ChatMessage(role: .assistant, content: "Here are three drafts. You can edit each one before copying it.", createdAt: now))
+        for (index, item) in drafts.enumerated() {
+            var draft = Draft(kind: .message, body: item.2, channel: "X")
+            draft.replyToPost = Draft.XPost(url: "https://x.com/\(item.0)/status/\(index + 1)", excerpt: item.1)
+            if index < 2 {
+                draft.replyToPost?.displayName = index == 0 ? "Studio News" : "Weekend Notes · Design and Architecture"
+                draft.replyToPost?.verified = index == 0
+                draft.replyToPost?.postedAt = Date.now.addingTimeInterval(-28800)
+                let file = index == 0 ? "Parrot" : "Eagle"
+                draft.replyToPost?.photo = try? Data(contentsOf: URL(fileURLWithPath: "/Library/User Pictures/Animals/\(file).heic"))
+            }
+            if arguments.contains("--sent-draft") {
+                draft.status = .sent
+                draft.sentFrom = "@studio_notes"
+                draft.sentPhoto = try? Data(contentsOf: URL(fileURLWithPath: "/Library/User Pictures/Animals/Owl.heic"))
+                draft.publishedURL = "https://x.com/studio_notes/status/\(index + 10)"
+            }
+            chat.messages.append(ChatMessage(role: .assistant, content: "", createdAt: now, draft: draft))
+        }
+    }
 }
 try store.save(demo)
 defer { try? FileManager.default.removeItem(at: directory) }
@@ -478,6 +971,20 @@ struct AskingProvider: ChatProvider {
             continuation.yield(.toolCall(ToolCall(
                 id: "call_1", name: "run_command",
                 arguments: #"{"command":"curl -s 'https://router.project-osrm.org/route/v1/driving/-4.499,36.675;-4.531,36.663' | jq '.routes[0].duration / 60 | round'","reason":"Driving time from Málaga airport to the villa, from OpenStreetMap routing."}"#
+            )))
+            continuation.finish()
+        }
+    }
+}
+
+/// Asks before making a picture: --studio with --approval.
+struct PicturingProvider: ChatProvider {
+    func stream(model: String, turns: [ChatTurn], tools: [ToolSpec]) -> AsyncThrowingStream<StreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield(.text("One frame first, so you can say yes to the look before I cut anything."))
+            continuation.yield(.toolCall(ToolCall(
+                id: "call_1", name: "make_image",
+                arguments: #"{"prompt":"The same villa at night, the pool lit from below, the olive tree kept on the left. Text: “Summer opens Friday”.","name":"night","aspect_ratio":"9:16"}"#
             )))
             continuation.finish()
         }
@@ -716,12 +1223,96 @@ let tallSettings = arguments.contains("--tall")
 let settingsSize = tallSettings ? NSSize(width: 1100, height: 1400) : NSSize(width: 780, height: 600)
 let timed = TimedProvider()
 let looking = LookingProvider()
-let showsComputer = arguments.contains("--computer") || arguments.contains("--hand-over") || arguments.contains("--login")
+/// Safe benign Notes window observer + capturer for live consent-card snapshots.
+struct SnapshotConsentBackend: DesktopObserver, DesktopCapturer {
+    let target = DesktopTarget(
+        app: DesktopAppInstance(appName: "Notes", bundleID: "com.apple.Notes", processID: 4100),
+        window: DesktopWindowID(windowID: "win-budget", title: "Budget", documentIdentity: "doc-budget")
+    )
+    var backendKind: DesktopBackendKind { .nativeAX }
+    var capabilities: DesktopCapabilities { [.listApps, .observeAX, .captureWindow] }
+    var supportsCapture: Bool { true }
+    func availability() -> DesktopAvailability { .ready(backend: .nativeAX, capabilities: capabilities) }
+    func openApps() async throws -> [DesktopAppInstance] { [target.app] }
+    func resolveTarget(app: String, preferredTarget: DesktopTarget?) async throws -> DesktopTarget? { target }
+    func observe(app: String, preferredTarget: DesktopTarget?) async throws -> DesktopObservation {
+        let gen = DesktopSnapshotGeneration(backend: .nativeAX, snapshotID: "s1", sequence: 1, capturedAt: .now)
+        let heading = DesktopControl(
+            ref: "e1", backendRef: "nativeax:e1", role: "textfield", label: "Heading", value: "Q4 Plan",
+            bounds: DesktopRect(x: 40, y: 40, width: 220, height: 32), supportedOperations: [.focus, .setValue]
+        )
+        return DesktopObservation(
+            target: target,
+            targetIdentityVerified: true,
+            generation: gen,
+            outline: "window “Budget”\n  textfield “Heading” = Q4 Plan [e1]",
+            controls: ["e1": heading],
+            windowBounds: DesktopRect(x: 0, y: 0, width: 800, height: 600)
+        )
+    }
+    func capture(_ request: DesktopCaptureRequest) async throws -> DesktopCaptureResult {
+        DesktopCaptureResult(
+            target: target, mediaType: "image/png", bytes: Data([0x89, 0x50, 0x4E, 0x47]),
+            width: 220, height: 120, capturedAt: .now, frameHash: "snap"
+        )
+    }
+}
+
+final class SnapshotConsentProvider: ChatProvider, @unchecked Sendable {
+    let kind: String
+    private var step = 0
+    init(kind: String) { self.kind = kind }
+    func stream(model: String, turns: [ChatTurn], tools: [ToolSpec]) -> AsyncThrowingStream<StreamEvent, Error> {
+        let current = step
+        step += 1
+        return AsyncThrowingStream { continuation in
+            if current == 0 {
+                continuation.yield(.toolCall(ToolCall(
+                    id: "c1", name: "look_at_app", arguments: #"{"app":"Notes","reason":"Check the Budget table"}"#
+                )))
+            } else if current == 1, kind == "crop" || kind == "upload" {
+                continuation.yield(.toolCall(ToolCall(
+                    id: "c2", name: "capture_window",
+                    arguments: #"{"app":"Notes","reason":"Inspect the chart region","x":40,"y":40,"width":220,"height":120}"#
+                )))
+            } else if current == 1, kind == "full" {
+                continuation.yield(.toolCall(ToolCall(
+                    id: "c2", name: "capture_window",
+                    arguments: #"{"app":"Notes","reason":"Inspect full Budget layout"}"#
+                )))
+            } else {
+                continuation.yield(.text("Understood, I won't look at Notes."))
+            }
+            continuation.finish()
+        }
+    }
+}
+
+final class SnapshotSlowLiveProvider: ChatProvider, @unchecked Sendable {
+    func stream(model: String, turns: [ChatTurn], tools: [ToolSpec]) -> AsyncThrowingStream<StreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield(.text("Checking hotels in Madrid…"))
+            let task = Task {
+                try? await Task.sleep(for: .seconds(10))
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+let liveStateArg = value(after: "--live")
+let showsComputer = (arguments.contains("--computer") && !arguments.contains("--island") && !arguments.contains("--quick-ask") && !arguments.contains("--mac-apps")) || arguments.contains("--hand-over") || arguments.contains("--login")
 let computer = ComputerProvider()
+let consentProvider = desktopConsentKind.map(SnapshotConsentProvider.init) ?? (liveStateArg == "approval" ? SnapshotConsentProvider(kind: "read") : nil)
+let slowLiveProvider: SnapshotSlowLiveProvider? = (liveStateArg == "working" || liveStateArg == "queued") ? SnapshotSlowLiveProvider() : nil
+let consentBackend = SnapshotConsentBackend()
 let macCard = MacCardProvider()
 let model = AppModel(
     store: store, secrets: NoSecrets(),
     makeProvider: { _, _ in
+        if let consentProvider { return consentProvider as any ChatProvider }
+        if let slowLiveProvider { return slowLiveProvider as any ChatProvider }
         if showsMacCard { return macCard as any ChatProvider }
         if showsComputer { return computer as any ChatProvider }
         if arguments.contains("--hold") { return hold as any ChatProvider }
@@ -734,6 +1325,7 @@ let model = AppModel(
         if arguments.contains("--thinking") { return ThinkingProvider() as any ChatProvider }
         if arguments.contains("--streaming") { return HalfReplyProvider() as any ChatProvider }
         if arguments.contains("--commit") { return CommittingProvider() as any ChatProvider }
+        if studio != nil, arguments.contains("--approval") { return PicturingProvider() as any ChatProvider }
         return arguments.contains("--approval") ? AskingProvider() : SilentProvider()
     },
     // Balances from a made-up answer: a snapshot never calls a provider.
@@ -756,11 +1348,22 @@ let model = AppModel(
             ? ["ok": true, "team": "Villa Olivar"] : ["ok": true, "url": "wss://example.invalid"]
         return try JSONSerialization.data(withJSONObject: reply)
     },
+    imageFetch: { _ in throw URLError(.notConnectedToInternet) },
     desktop: showsComputer ? SnapshotDesktop() as any DesktopReader : AgentDesktop(),
+    nativeDesktopObserver: (desktopConsentKind != nil || liveStateArg == "approval") ? (consentBackend as any DesktopObserver) : UnavailableDesktopObserver(),
+    desktopCapturer: (desktopConsentKind != nil || liveStateArg == "approval") ? (consentBackend as any DesktopCapturer) : UnavailableDesktopCapturer(),
     fetchGitHubPRStatus: { _ in .open }
 )
+if let studio, let lead = model.agents.first {
+    let folder = model.workspace(for: lead.id).root.appendingPathComponent("media")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for name in studioFiles { try FileManager.default.copyItem(at: studio.appendingPathComponent(name), to: folder.appendingPathComponent(name)) }
+}
 // Two skills, so the library and the editors have something to show.
-for (name, summary) in [
+let extraSkills = arguments.contains("--many-skills")
+    ? ["Briefs", "Calendar", "Editing", "Invoices", "Meeting notes", "Research", "Translation"].map { ($0, "Demo skill") }
+    : []
+for (name, summary) in extraSkills + [
     ("Invoice Chaser", "Writes polite reminders for unpaid invoices, firmer after 30 days."),
     ("Brand Voice", "Rewrites drafts in the house tone: short, warm, no exclamation marks."),
 ] {
@@ -777,7 +1380,8 @@ if let photo = value(after: "--photo") { try model.setUserPhoto(from: URL(fileUR
 UserDefaults.standard.set(arguments.contains("--panel"), forKey: "showsTeammatePanel")
 UserDefaults.standard.set(
     arguments.contains("--panel-settings") ? "settings"
-        : (arguments.contains("--panel-computer") || arguments.contains("--panel-work")) ? "work" : "overview",
+        : arguments.contains("--panel-computer") ? "computer"
+        : arguments.contains("--panel-work") ? "work" : "overview",
     forKey: "teammatePanelTab"
 )
 if arguments.contains("--panel-settings") || arguments.contains("--panel-computer") || arguments.contains("--panel-work") {
@@ -789,6 +1393,9 @@ if let project = value(after: "--project") { model.setProject(URL(fileURLWithPat
 if arguments.contains("--fresh") { model.clearConversation(selected) }
 if arguments.contains("--room"), let room = model.rooms.first {
     model.selectedRoomID = room.id
+    if arguments.contains("--reply") {
+        model[composer: .room(room.id)].replyID = room.messages.last { !$0.content.isEmpty }?.id
+    }
     if arguments.contains("--fresh") { model.clearRoom(room.id) }
     if arguments.contains("--working") { model.post("and the Friday dinner?", to: room.id) }
 }
@@ -797,7 +1404,7 @@ if arguments.contains("--routine-run"), let routine = model.routines(of: selecte
     model.runRoutineNow(routine.id)
 }
 if arguments.contains("--approval") {
-    model.send("how long is the drive from the airport?", to: selected)
+    model.send(studio == nil ? "how long is the drive from the airport?" : "now one at night, for stories", to: selected)
 }
 if arguments.contains("--attention"), let rentals = demo.agents.first(where: { $0.name == "Rentals" }) {
     model.send("push the release branch", to: rentals.id)
@@ -807,7 +1414,12 @@ if arguments.contains("--commit") {
     model.send("billing tests pass, commit it", to: selected)
 }
 if arguments.contains("--island") {
-    model.send("sort the airport run for Friday", to: demo.agents[2].id)
+    if arguments.contains("--computer") {
+        model.setComputerUse(true)
+        model.submitDesktopRequest("Check the booking page in Safari", to: demo.agents[2].id, intendedApp: DesktopAppInstance(appName: "Safari", bundleID: "com.apple.Safari", processID: 4242), mode: .guide)
+    } else {
+        model.send("sort the airport run for Friday", to: demo.agents[2].id)
+    }
 }
 // --file: a brief the Lead wrote, as a card with Save, Show and Open.
 if arguments.contains("--file") {
@@ -815,6 +1427,18 @@ if arguments.contains("--file") {
     try? space.prepare()
     let file = space.root.appendingPathComponent("competitor-brief.md")
     try? String(repeating: "| Product | Price |\n", count: 120).write(to: file, atomically: true, encoding: .utf8)
+}
+if arguments.contains("--attachments") {
+    let destination: ComposerPlace = model.selectedRoomID.map(ComposerPlace.room) ?? .chat(selected)
+    let report = directory.appendingPathComponent("Quarterly booking report.csv")
+    try "month,bookings\nApril,16".write(to: report, atomically: true, encoding: .utf8)
+    var files = [report]
+    if arguments.contains("--missing-file") { files.append(directory.appendingPathComponent("Missing.pdf")) }
+    if let image = value(after: "--attach-image") { files.insert(URL(fileURLWithPath: image), at: 0) }
+    model.attachFiles(files, in: destination)
+    if let skill = model.skills.first {
+        model[composer: destination].chips.append(Suggestion(reference: .skill(skill.id), title: skill.name, detail: "", insert: ""))
+    }
 }
 // --picture path: a picture sent with a line, as if pasted; the teammate is still thinking.
 if let picture = value(after: "--picture"), let data = FileManager.default.contents(atPath: picture),
@@ -826,6 +1450,38 @@ if showsMacCard {
 }
 if arguments.contains("--hold") {
     model.send("plan the offsite transport and the villa", to: selected)
+}
+if let consentKind = desktopConsentKind {
+    model.setComputerUse(true)
+    model.submitDesktopRequest(
+        "Check the Budget table in Notes.",
+        to: selected,
+        intendedApp: consentBackend.target.app,
+        mode: .guide
+    )
+    Task { @MainActor in
+        @MainActor func waitNextCard(after previousID: UUID?) async -> UUID? {
+            let limit = Date().addingTimeInterval(2.0)
+            while Date() < limit {
+                if let card = model.pendingApproval(of: selected), card.id != previousID {
+                    return card.id
+                }
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+            return nil
+        }
+        if let readID = await waitNextCard(after: nil) {
+            if consentKind == "denied" {
+                model.resolveApproval(readID, approve: false)
+            } else if consentKind == "crop" || consentKind == "full" || consentKind == "upload" {
+                model.resolveApproval(readID, approve: true)
+                if let captureID = await waitNextCard(after: readID), consentKind == "upload" {
+                    model.resolveApproval(captureID, approve: true)
+                    _ = await waitNextCard(after: captureID)
+                }
+            }
+        }
+    }
 }
 if showsComputer {
     model.setComputerUse(true)
@@ -901,6 +1557,15 @@ if arguments.contains("--mail") || arguments.contains("--mail-settings") {
         password: "demo"
     )
 }
+if arguments.contains("--x-settings") || arguments.contains("--post-drafts") {
+    _ = try? model.saveXCredentials(
+        apiKey: "demo-key", apiSecret: "demo-secret",
+        accessToken: "demo-token", accessSecret: "demo-token-secret",
+        handle: "studio_notes"
+    )
+    let profile = try? Data(contentsOf: URL(fileURLWithPath: "/Library/User Pictures/Animals/Owl.heic"))
+    model.seedDemoVerifiedXAccount(handle: "studio_notes", displayName: "Studio Notes", photo: profile)
+}
 let window = NSWindow(
     contentRect: NSRect(x: 0, y: 0, width: size[0], height: size[1]),
     styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -924,20 +1589,39 @@ if arguments.contains("--icon") || arguments.contains("--gallery") {
     print("wrote \(output.path)")
     exit(0)
 }
-if arguments.contains("--onboarding") {
+if arguments.contains("--exchange"), let card = model.messages(for: selected).first(where: { $0.handoff != nil }),
+   let target = card.handoff?.teammateID {
+    let host = NSHostingView(rootView: HandoffExchange(cardID: card.id, senderID: selected, recipientID: target).environment(model))
+    host.safeAreaRegions = []
+    window.setContentSize(host.fittingSize)
+    window.contentView = host
+} else if arguments.contains("--onboarding") {
     let stepIndex = value(after: "--onboarding").flatMap(Int.init) ?? 0
     let step = OnboardingView.Step(rawValue: stepIndex) ?? .teammate
     window.contentView = NSHostingView(rootView: OnboardingView(initialStep: step).environment(model))
 } else if arguments.contains("--editor"), let agent = model.agent(selected) {
-    // Taller than the sheet so the snapshot shows every section, connectors included.
-    window.setContentSize(NSSize(width: 520, height: 1120))
-    window.contentView = NSHostingView(rootView: AgentEditor(agent: agent, height: 1120).environment(model))
+    window.setContentSize(NSSize(width: 1080, height: 760))
+    // A sheet has no title bar, so neither does its picture.
+    let editor = NSHostingView(rootView: AgentEditor(agent: agent).environment(model))
+    editor.safeAreaRegions = []
+    window.contentView = editor
 } else if arguments.contains("--room-editor"), let room = model.rooms.first {
     window.setContentSize(NSSize(width: 480, height: 560))
     window.contentView = NSHostingView(rootView: RoomEditor(room: room).environment(model))
 } else if arguments.contains("--memory"), let agent = model.agent(selected) {
     window.setContentSize(NSSize(width: 520, height: 520))
     window.contentView = NSHostingView(rootView: MemorySheet(agent: agent).environment(model))
+} else if arguments.contains("--routine-editor"), let routine = model.routines(of: selected).first {
+    if arguments.contains("--webhook") {
+        let semaphore = DispatchSemaphore(value: 0)
+        Task { @MainActor in
+            await model.setRoutineWebhook(true, for: routine.id)
+            semaphore.signal()
+        }
+        while semaphore.wait(timeout: .now()) == .timedOut { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    }
+    window.setContentSize(NSSize(width: 460, height: 560))
+    window.contentView = NSHostingView(rootView: RoutineEditor(routine: model.routine(routine.id) ?? routine).environment(model))
 } else if arguments.contains("--routines"), let agent = model.agent(selected) {
     if arguments.contains("--calendar") {
         // The feed on, so the footer shows its menu.
@@ -960,12 +1644,20 @@ if arguments.contains("--onboarding") {
 } else if let section = value(after: "--library").flatMap(LibraryView.Section.init(rawValue:)) {
     window.setContentSize(NSSize(width: 1040, height: 700))
     window.contentView = NSHostingView(rootView: LibraryView(section: section, template: value(after: "--template")).environment(model))
+} else if arguments.contains("--edit-message"),
+          let prompt = model.messages(for: selected).last(where: { $0.role == .user && $0.author == nil && $0.routineID == nil }),
+          let edit = model.prepareEdit(prompt.id, in: selected) {
+    window.setContentSize(NSSize(width: 480, height: 300))
+    window.contentView = NSHostingView(rootView: PromptEditor(edit: edit).environment(model))
 } else if arguments.contains("--plus-menu") {
-    window.setContentSize(NSSize(width: 300, height: 440))
-    let github = model.connectors.first { $0.templateID == "github" }
-    let chips = github.map { [Suggestion(reference: .connector($0.id), title: $0.name, detail: "for this message", insert: "")] } ?? []
-    window.contentView = NSHostingView(rootView: PlusMenu(place: .chat(selected), chips: chips)
-        .background(Color(nsColor: .windowBackgroundColor)).environment(model))
+    let section = value(after: "--plus-section").flatMap(ComposerSection.init(rawValue:))
+    let place: ComposerPlace = model.selectedRoomID.map(ComposerPlace.room) ?? .chat(selected)
+    if let skill = model.skills.first {
+        model[composer: place].chips.append(Suggestion(reference: .skill(skill.id), title: skill.name, detail: skill.summary, insert: ""))
+    }
+    let menu = NSHostingView(rootView: PlusMenu(place: place, section: section).environment(model).ignoresSafeArea())
+    window.contentView = menu
+    window.setContentSize(menu.fittingSize)
 } else if arguments.contains("--settings") {
     window.setContentSize(NSSize(width: 780, height: 600))
     let tab: SettingsView.Tab = showsVoice ? .general : .brains
@@ -987,10 +1679,10 @@ if arguments.contains("--onboarding") {
         ("writer.md", "---\nname: release-notes\ndescription: Writes the release notes from the merged work.\n---\nWrite them."),
     ]
     for (name, text) in files { try? text.write(to: agents.appendingPathComponent(name), atomically: true, encoding: .utf8) }
-    window.setContentSize(NSSize(width: 560, height: 420))
-    if let preview = try? model.previewCrew(at: directory.appendingPathComponent("site")) {
-        window.contentView = NSHostingView(rootView: CrewImportSheet(preview: preview).environment(model))
-    }
+    window.setContentSize(NSSize(width: 560, height: 600))
+    // --formats: the first step, before a file is chosen.
+    let preview = arguments.contains("--formats") ? nil : try? model.previewCrew(at: directory.appendingPathComponent("site"))
+    window.contentView = NSHostingView(rootView: CrewImportSheet(preview: preview).environment(model))
 } else if arguments.contains("--storage") {
     // A folder with something in each part, and a teammate who is gone.
     let folder = store.fileURL.deletingLastPathComponent()
@@ -1018,10 +1710,14 @@ if arguments.contains("--onboarding") {
 } else if arguments.contains("--mail-settings") {
     window.setContentSize(NSSize(width: 780, height: 600))
     window.contentView = NSHostingView(rootView: SettingsView(startOn: .mail).environment(model))
+} else if arguments.contains("--x-settings") {
+    window.setContentSize(NSSize(width: 780, height: 640))
+    window.contentView = NSHostingView(rootView: SettingsView(startOn: .x).environment(model))
 } else if arguments.contains("--daytona-settings") {
     window.setContentSize(settingsSize)
     window.contentView = NSHostingView(rootView: SettingsView(startOn: .daytona, embedded: tallSettings).environment(model))
 } else if arguments.contains("--mac-apps") {
+    if arguments.contains("--computer") { model.setComputerUse(true) }
     window.setContentSize(settingsSize)
     window.contentView = NSHostingView(rootView: SettingsView(startOn: .macApps, embedded: tallSettings).environment(model))
 } else if arguments.contains("--chat-apps") {
@@ -1044,30 +1740,284 @@ if arguments.contains("--onboarding") {
     _ = try? model.saveAddress(label: "Office", lines: VaultAddress.Lines(street: "Paseo de la Farola 12", city: "Málaga"))
     window.contentView = NSHostingView(rootView: SettingsView(startOn: .vault, showsCards: cards, showsAddresses: arguments.contains("--addresses")).environment(model))
 } else if arguments.contains("--island") {
-    // A notch the size of a 14-inch MacBook Pro's, folded and with the hover line.
-    // With --approval, the hover shows the step waiting on the person, answered in place.
-    window.setContentSize(NSSize(width: 420, height: arguments.contains("--approval") ? 420 : 200))
+    // A notch the size of a 14-inch MacBook Pro's: folded, open, and opened by itself for one reply.
+    // With --approval, the step waiting on the person is answered in place; --quiet, nobody works.
     let notch = CGSize(width: 185, height: 32)
-    let island = { (hovering: Bool) in
-        IslandView(notch: notch, hovering: hovering) {}
-            .frame(width: notch.width + IslandView.openWing * 2,
-                   height: notch.height + IslandView.drop + (arguments.contains("--approval") ? IslandView.cardRoom : 0))
+    if !arguments.contains("--quiet") {
+        for agent in demo.agents.dropFirst(3) { model.markRead(agent.id) }
+    } else {
+        for agent in demo.agents { model.markRead(agent.id) }
     }
-    window.contentView = NSHostingView(rootView: VStack(spacing: 30) { island(false); island(true) }
-        .padding(30).background(Color(white: 0.35)).environment(model))
+    let size = IslandView.panelSize(notch: notch)
+    window.setContentSize(NSSize(width: size.width + 60, height: 860))
+    let island = { (hovering: Bool, notice: UUID?, height: CGFloat) in
+        IslandView(notch: notch, hovering: hovering, notice: notice) {}
+            .frame(width: size.width, height: height)
+    }
+    window.contentView = NSHostingView(rootView: VStack(spacing: 20) {
+        island(false, nil, 60)
+        island(true, nil, 420)
+        island(false, demo.agents[1].id, 180)
+    }.padding(30).background(Color(white: 0.35)).environment(model))
 } else if arguments.contains("--mention-card") {
     // The card an @mention opens, on its own: the popover is a window of its own.
     window.setContentSize(NSSize(width: 300, height: 200))
     window.contentView = NSHostingView(rootView: TeammateCard(id: demo.agents[1].id)
         .background(Color(nsColor: .windowBackgroundColor)).padding(20).environment(model))
-} else if arguments.contains("--quick-ask") {
-    window.setContentSize(NSSize(width: 620, height: 220))
+} else if arguments.contains("--desktop-overlay"), let agent = model.agent(selected) {
+    let isPreview = arguments.contains("--preview")
+    let target = DesktopTarget(
+        app: DesktopAppInstance(appName: "Notes", bundleID: "com.apple.Notes", processID: 4100),
+        window: DesktopWindowID(windowID: "win-a", title: "Meeting Notes")
+    )
+    let generation = DesktopSnapshotGeneration(backend: .nativeAX, snapshotID: "n1", sequence: 1, capturedAt: now)
+    let overlay = DesktopOverlayTarget(
+        agentID: agent.id,
+        mode: isPreview ? .preview : .guide,
+        target: target,
+        generation: generation,
+        controlRef: "e1",
+        controlLabel: isPreview ? "textfield “Title”" : "button “Save”",
+        bounds: DesktopRect(x: 40, y: 40, width: isPreview ? 220 : 96, height: 34),
+        proposedValue: isPreview ? "Q2 Planning" : nil,
+        caption: isPreview ? "Rename note title" : "Click Save to store your notes",
+        conditional: false
+    )
+    window.setContentSize(NSSize(width: 440, height: 180))
     window.contentView = NSHostingView(
-        rootView: QuickAskView(initialText: "@Fleet run the billing tests before lunch", autofocus: false)
+        rootView: DesktopOverlayView(
+            overlay: overlay,
+            agent: agent,
+            highlightSize: CGSize(width: overlay.bounds.width, height: overlay.bounds.height)
+        )
+        .padding(24)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(model)
+    )
+} else if let liveState = value(after: "--live") {
+    model.setComputerUse(true)
+    final class SnapshotLiveListener: LiveListening, @unchecked Sendable {
+        let shouldDeny: Bool
+        var emit: (@Sendable (LiveAudioEvent) -> Void)?
+        init(shouldDeny: Bool = false) { self.shouldDeny = shouldDeny }
+        func start(locale: Locale, endpointingPause: TimeInterval, onEvent: @escaping @Sendable (LiveAudioEvent) -> Void) async throws {
+            if shouldDeny { throw CallError.notAllowed("the microphone") }
+            emit = onEvent
+        }
+        func setMuted(_ muted: Bool) {}
+        func setOutputDucking(_ active: Bool) {}
+        func stop() { emit = nil }
+    }
+    struct SnapshotLauncher: LiveAppLaunching {
+        let frontApp: DesktopAppInstance
+        func installedApps() -> [InstalledAppRecord] {
+            [
+                InstalledAppRecord(bundleID: "com.apple.Safari", displayName: "Safari", localizedNames: ["Safari"], bundleURL: URL(fileURLWithPath: "/Applications/Safari.app"), isRunning: true, processID: 4242),
+                InstalledAppRecord(bundleID: "com.apple.TextEdit", displayName: "TextEdit", localizedNames: ["TextEdit"], bundleURL: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), isRunning: true, processID: 4243),
+            ]
+        }
+        func frontmostApp() -> DesktopAppInstance? { frontApp }
+        func openOrFocus(query: String, confirmTimeout: TimeInterval) async -> LiveAppLaunchOutcome {
+            .opened(app: installedApps()[0], coldStart: false, confirmedFrontmost: true, dispatchMs: 12, confirmMs: 18)
+        }
+    }
+    let safariApp = DesktopAppInstance(appName: "Safari", bundleID: "com.apple.Safari", processID: 4242)
+    model.liveAppLauncher = SnapshotLauncher(frontApp: safariApp)
+
+    if liveState == "popover" {
+        window.setContentSize(NSSize(width: 420, height: 640))
+        window.contentView = NSHostingView(rootView: LiveSetupPopoverView(agentID: demo.agents[0].id, onDismiss: {})
+            .environment(model))
+    } else if liveState == "start" || liveState == "start-before" {
+        let showSetup = (liveState == "start")
+        let cardHeight: CGFloat = showSetup ? 760 : 470
+        window.setContentSize(NSSize(width: 620, height: cardHeight))
+        window.contentView = NSHostingView(
+            rootView: QuickAskView(
+                initialText: "",
+                intendedApp: safariApp,
+                initialDesktopMode: .guide,
+                initialShowLiveSetup: showSetup,
+                autofocus: false
+            )
             .padding(24)
+            .frame(width: 620, height: cardHeight, alignment: .top)
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(model)
+        )
+    } else {
+        let listener = SnapshotLiveListener(shouldDeny: liveState == "denied")
+        model.makeLiveListener = { listener }
+        if liveState != "closed" {
+            let isFullLiveState = ["full-drive", "armed", "arm-request", "kill-switch", "paused"].contains(liveState)
+            let snapshotPerms = isFullLiveState
+                ? LivePermissions(
+                    allowLocalAppLaunch: true,
+                    allowLocalURLOpen: true,
+                    allowSessionSafeDesktop: false,
+                    allowSpokenOutput: true,
+                    allowRemoteRealtimeAudio: false,
+                    allowLiveVisionFrames: true,
+                    allowFullLiveDrive: true,
+                    allowLiveCameraFrames: true,
+                    allowLiveTriggers: true,
+                    allowArmedExternalActions: true
+                )
+                : LivePermissions()
+            if isFullLiveState {
+                final class SnapshotCamera: LiveCameraCapturing {
+                    var isRunning: Bool { true }
+                    func start(fps: Double, emitJPEGFrames: Bool, detectHandGestures: Bool, onEvent: @escaping @Sendable (LiveCameraEvent) -> Void) async throws {}
+                    func stop() {}
+                }
+                final class SnapshotSound: LiveSoundTriggerDetecting {
+                    func start(format: AVAudioFormat, onDetection: @escaping @Sendable (LiveTriggerDetection) -> Void) throws {}
+                    func analyze(buffer: AVAudioPCMBuffer, at time: AVAudioTime) {}
+                    func stop() {}
+                }
+                model.makeLiveCameraCapturer = { SnapshotCamera() }
+                model.makeLiveSoundTriggerDetector = { SnapshotSound() }
+            }
+            model.startLive(for: selected, desktopMode: isFullLiveState ? .drive : .guide, permissions: snapshotPerms)
+            let deadline = Date().addingTimeInterval(0.25)
+            while Date() < deadline {
+                if liveState == "denied", case .permissionDenied = model.liveSession?.micState { break }
+                if liveState != "denied", model.liveSession?.micState == .listening { break }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            switch liveState {
+            case "full-drive":
+                RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+            case "armed":
+                _ = model.armLiveAction(
+                    trigger: .fingerSnap,
+                    title: "Reply to Carlos",
+                    payload: .openApp(query: "Mail"),
+                    ttlSeconds: 120
+                )
+                RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+            case "arm-request":
+                _ = model.armLiveAction(
+                    trigger: .fingerSnap,
+                    title: "Send the reply",
+                    payload: .driveSequence(events: DriveKeyCombo.events(for: "cmd+shift+d") ?? [], summary: "Send the reply"),
+                    isConfirmed: false
+                )
+                RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+            case "paused":
+                model.toggleLiveDrivePause()
+            case "kill-switch":
+                model.triggerDriveKillSwitch(reason: .humanPointerInput)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+            case "listening":
+                model.submitLiveUtterance("Abre Safari")
+                RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+            case "working", "queued":
+                model.submitLiveUtterance("Busca hoteles en Madrid")
+                if liveState == "queued" {
+                    model.submitLiveUtterance("Resume mis notas de hoy")
+                    model.submitLiveUtterance("Dime qué tiempo hace")
+                }
+                let workDeadline = Date().addingTimeInterval(0.35)
+                while Date() < workDeadline {
+                    if model.liveSession?.workState.isBusy == true { break }
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+            case "island":
+                model.submitLiveUtterance("Abre Safari")
+                RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+            case "interrupted":
+                model.stopLiveTask(reason: "Stopped by voice (“Para”)")
+            case "muted":
+                model.toggleLiveMute()
+            case "approval":
+                model.submitLiveUtterance("Señálame la barra de direcciones")
+                let waitDeadline = Date().addingTimeInterval(0.6)
+                while Date() < waitDeadline {
+                    if model.pendingApproval(of: selected) != nil { break }
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                }
+            default:
+                break
+            }
+        }
+        if liveState == "island" {
+            window.setContentSize(NSSize(width: 420, height: 240))
+            let notch = CGSize(width: 185, height: 32)
+            let island = { (hovering: Bool) in
+                IslandView(notch: notch, hovering: hovering) {}
+                    .frame(width: IslandView.panelSize(notch: notch).width, height: hovering ? 260 : 40)
+            }
+            window.contentView = NSHostingView(
+                rootView: VStack(spacing: 24) { island(false); island(true) }
+                    .padding(24)
+                    .background(Color(white: 0.35))
+                    .environment(model)
+            )
+        } else {
+            window.setContentSize(NSSize(width: 452, height: 396))
+            window.contentView = NSHostingView(
+                rootView: LiveCapsuleView()
+                    .padding(24)
+                    .frame(width: 452, height: 396, alignment: .top)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .environment(model)
+            )
+        }
+    }
+} else if arguments.contains("--quick-ask") {
+    let showDesktop = arguments.contains("--computer") || arguments.contains("--quick-ask-chat-only")
+    if showDesktop {
+        model.setComputerUse(true)
+    }
+    if arguments.contains("--desktop-error") {
+        // Trigger a realistic microphone permission failure so Quick Ask shows its inline error + text fallback.
+        final class DeniedMicListener: CallListening {
+            func listen(level: @escaping @Sendable (Double) -> Void) async throws -> String? {
+                throw CallError.notAllowed("the microphone")
+            }
+            func stop() {}
+        }
+        model.makeListener = { DeniedMicListener() }
+        model.beginPushToTalk(
+            for: selected,
+            intendedApp: DesktopAppInstance(appName: "Safari", bundleID: "com.apple.Safari", processID: 4242),
+            mode: .guide
+        )
+        let deadline = Date().addingTimeInterval(0.3)
+        while Date() < deadline {
+            if case .failed = model.pushToTalkState { break }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+    }
+    let intendedApp = showDesktop && !arguments.contains("--quick-ask-chat-only")
+        ? DesktopAppInstance(appName: "Safari", bundleID: "com.apple.Safari", processID: 4242)
+        : nil
+    let mode: DesktopMode? = showDesktop ? .guide : nil
+    window.setContentSize(NSSize(width: 620, height: showDesktop ? 250 : 220))
+    window.contentView = NSHostingView(
+        rootView: QuickAskView(
+            initialText: showDesktop ? "Show me where to export the booking PDF" : "@Fleet run the billing tests before lunch",
+            intendedApp: intendedApp,
+            initialDesktopMode: mode,
+            autofocus: false
+        )
+        .padding(24)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(model)
     )
+} else if arguments.contains("--chat-identity") {
+    // --chat-identity: what opens under the name in a chat.
+    window.setContentSize(NSSize(width: 320, height: 460))
+    window.contentView = NSHostingView(rootView: ChatIdentityCard(agent: demo.agents[0], query: value(after: "--brain-query") ?? "", close: {})
+        .background(Color(nsColor: .textBackgroundColor)).environment(model))
+} else if arguments.contains("--table-reader") {
+    window.setContentSize(NSSize(width: 880, height: 600))
+    window.contentView = NSHostingView(rootView: TableReader(
+        title: "Table", header: longTable.header + ["Score", "Status"],
+        rows: zip(longTable.rows, [["82.4", "Needs review"], ["64", "Approved"], ["91.7", "Failed"], ["12.5", "Approved"], ["71.3", "Pending"]]).map { $0 + $1 },
+        order: .constant(TableOrder()), query: value(after: "--table-query") ?? ""
+    ) { AttributedString($0) })
 } else if arguments.contains("--menu-bar") {
     window.setContentSize(NSSize(width: 300, height: 420))
     window.contentView = NSHostingView(rootView: MenuBarPanel {}.fixedSize().environment(model))
@@ -1089,6 +2039,7 @@ if arguments.contains("--onboarding") {
             palette: arguments.contains("--palette"),
             paletteQuery: value(after: "--palette-query"))
             .environment(\.avatarsStill, arguments.contains("--still"))
+            .environment(\.stepsOpen, arguments.contains("--open"))
             .environment(model)
     )
     // As the app sets it: the window keeps its own size, the hosting view does not measure itself.
@@ -1109,6 +2060,12 @@ if arguments.contains("--onscreen"), let screen = NSScreen.main {
     window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
 }
 if !arguments.contains("--no-window") { window.orderFrontRegardless() }
+if arguments.contains("--inspect-composer") {
+    window.title = "Muster Composer QA"
+    window.isReleasedWhenClosed = false
+    window.makeKeyAndOrderFront(nil)
+    app.run()
+}
 /// CPU seconds this process has used so far.
 func cpu() -> Double {
     var usage = rusage()
@@ -1134,6 +2091,41 @@ if arguments.contains("--idle-bench") {
     let shown = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
         .contains { ($0[kCGWindowNumber as String] as? Int) == window.windowNumber }
     print(String(format: "idle-bench: %.1f%% of one core, %.2f G instructions, window %@", (cpu() - before) / 5 * 100, (instructions() - retired) / 1e9, shown ? "on screen" : "not on screen"))
+    exit(0)
+}
+// --touch-bench: opening the chat, typing, moving the pointer over it and resizing the window,
+// each in instructions, which do not depend on how busy the Mac is.
+if arguments.contains("--touch-bench") {
+    func settle(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    func measure(_ name: String, _ work: () -> Void) {
+        let retired = instructions(), start = Date()
+        work()
+        print(String(format: "touch-bench %@: %.2f G, %.2f s", name, (instructions() - retired) / 1e9, Date().timeIntervalSince(start)))
+    }
+    settle(1.5)
+    let other = demo.agents[1].id, first = demo.agents[0].id
+    model.selectedAgentID = other
+    settle(1)
+    measure("open") { model.selectedAgentID = first; settle(1.5) }
+    func field(_ view: NSView) -> NSTextView? {
+        if let text = view as? NSTextView, text.isEditable { return text }
+        return view.subviews.lazy.compactMap(field).first
+    }
+    if let content = window.contentView, let text = field(content) {
+        window.makeFirstResponder(text)
+        measure("type 40") { for _ in 0..<(arguments.contains("--more") ? 400 : 40) { text.insertText("a", replacementRange: NSRange(location: NSNotFound, length: 0)); settle(0.02) } }
+    }
+    measure("pointer 120") {
+        for step in 0..<120 {
+            let point = NSPoint(x: 380 + Double(step % 40) * 12, y: 180 + Double(step) * 4)
+            if let event = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil, eventNumber: step, clickCount: 0, pressure: 0) { window.sendEvent(event) }
+            settle(0.016)
+        }
+    }
+    measure("resize 30") {
+        for step in 0..<30 { window.setContentSize(NSSize(width: 1180 - Double(step % 15) * 10, height: 760)); settle(0.02) }
+    }
     exit(0)
 }
 // --scroll-bench: the chat scrolled from its end to its top and back, a step a frame, as a
@@ -1196,10 +2188,17 @@ if arguments.contains("--stream-bench") {
 
 // Let SwiftUI lay out, load images and settle animations.
 RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+// Change the brain after the settings panel has mounted, then outwait its draft save.
+if arguments.contains("--switch-brain"),
+   let provider = model.providers.first(where: { $0.name == "OpenAI" }) {
+    model.selectBrain(for: selected, providerID: provider.id, model: "gpt-5.4-mini-2026-03-17")
+    RunLoop.main.run(until: Date().addingTimeInterval(0.65))
+}
+
 WindowChrome.placeTrafficLights(in: window)
 RunLoop.main.run(until: Date().addingTimeInterval(0.2))
 
-let isPanel = ["--editor", "--settings", "--daytona-settings", "--mac-apps", "--vault", "--chat-apps", "--google", "--connectors", "--library", "--plus-menu", "--connector-editor", "--room-editor", "--memory", "--routines"].contains { arguments.contains($0) }
+let isPanel = ["--exchange", "--editor", "--settings", "--daytona-settings", "--mac-apps", "--vault", "--chat-apps", "--google", "--connectors", "--library", "--plus-menu", "--connector-editor", "--room-editor", "--memory", "--routines", "--routine-editor", "--x-settings"].contains { arguments.contains($0) }
 let captured = isPanel ? window.contentView : window.contentView?.superview
 guard let frameView = captured else {
     FileHandle.standardError.write(Data("could not render\n".utf8))

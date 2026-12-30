@@ -85,7 +85,7 @@ private struct CallControl: View {
                 .font(Theme.Glyph.callButton)
                 .foregroundStyle(hovering ? Theme.text : Theme.secondary)
                 .frame(width: 32, height: 32)
-                .background(hovering ? Theme.hover : .clear, in: Circle())
+                .background(Theme.hover.shown(when: hovering), in: Circle())
         }
         .buttonStyle(PressableStyle())
         .onHover { hovering = $0 }

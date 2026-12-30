@@ -37,7 +37,8 @@ struct RoomMemberPopover: View {
                     onSelectModel: { switchModel(of: agent, to: $0) },
                     onSelectReasoning: { switchReasoning(of: agent, to: $0) },
                     onRefreshModels: { refreshModels(for: agent.providerID) },
-                    onManageBrains: openBrainSettings
+                    onManageBrains: openBrainSettings,
+                    onEditTeammate: { editTeammate(agent) }
                 )
 
                 if impact.isSignificant {
@@ -95,17 +96,12 @@ private extension RoomMemberPopover {
 
     func switchProvider(of agent: Agent, to provider: ProviderConfig) {
         guard agent.providerID != provider.id else { return }
-        var changed = agent
-        changed.providerID = provider.id
-        changed.model = model.preferredModel(for: provider.id)
-        model.updateAgent(changed)
+        model.selectBrain(for: agent.id, providerID: provider.id, model: model.preferredModel(for: provider.id))
     }
 
     func switchModel(of agent: Agent, to name: String) {
         guard agent.model != name else { return }
-        var changed = agent
-        changed.model = name
-        model.updateAgent(changed)
+        model.selectBrain(for: agent.id, providerID: agent.providerID, model: name)
     }
 
     func switchReasoning(of agent: Agent, to effort: ReasoningEffort) {
@@ -197,6 +193,7 @@ private struct MemberBrainControls: View {
     let onSelectReasoning: (ReasoningEffort) -> Void
     let onRefreshModels: () -> Void
     let onManageBrains: () -> Void
+    let onEditTeammate: () -> Void
 
     private var readyProviders: [ProviderConfig] {
         model.providers.filter { isReady($0) || $0.id == agent.providerID }
@@ -207,12 +204,10 @@ private struct MemberBrainControls: View {
     }
 
     private var choices: [String] {
-        var names = model.modelChoices(for: agent.providerID)
-        if LocalBrain(providerID: agent.providerID) == .codex, names.isEmpty {
+        var names = model.frontierModelChoices(for: agent.providerID, including: agent.model)
+        if let brain = LocalBrain(providerID: agent.providerID),
+           brain == .codex || brain == .gemini, names.isEmpty {
             names = [""]
-        }
-        if !agent.model.isEmpty, !names.contains(agent.model) {
-            names.insert(agent.model, at: 0)
         }
         return names
     }
@@ -313,6 +308,7 @@ private struct MemberBrainControls: View {
                                 }
                             }
                             Divider()
+                            Button("All Models & Custom…", action: onEditTeammate)
                             Button("Refresh Models", action: onRefreshModels)
                         }
                     } label: {

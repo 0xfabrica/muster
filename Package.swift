@@ -18,5 +18,7 @@ let package = Package(
         // Renders the real UI with demo data to PNG, for design review and the README.
         .executableTarget(name: "MusterSnapshot", dependencies: ["MusterCore", "MusterUI"]),
         .testTarget(name: "MusterCoreTests", dependencies: ["MusterCore"]),
+        // Only what needs AppKit itself, such as how Drive's own events are told apart.
+        .testTarget(name: "MusterUITests", dependencies: ["MusterCore", "MusterUI"]),
     ]
 )

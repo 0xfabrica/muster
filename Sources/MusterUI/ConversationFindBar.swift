@@ -98,7 +98,7 @@ private struct FindNavButton: View {
                 .font(Theme.Glyph.panelRow)
                 .foregroundStyle(enabled ? (hovering ? Theme.text : Theme.secondary) : Theme.tertiary.opacity(0.45))
                 .frame(width: 22, height: 22)
-                .background(hovering && enabled ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(Theme.hover.shown(when: hovering && enabled), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(PressableStyle())

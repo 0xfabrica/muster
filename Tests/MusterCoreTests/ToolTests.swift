@@ -2,12 +2,15 @@ import Foundation
 @testable import MusterCore
 import Testing
 
-/// Waits for something the harness does asynchronously, without fixed sleeps.
+/// Waits for something the harness does asynchronously, without fixed sleeps. Fails if it never
+/// happens: giving up in silence hid three checks for a state the app never reaches.
 @MainActor
-func eventually(_ condition: () -> Bool) async {
-    for _ in 0..<1_000 where !condition() {
+func eventually(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
+    for _ in 0..<1_000 {
+        if condition() { return }
         try? await Task.sleep(for: .milliseconds(5))
     }
+    #expect(condition(), "Still false after 1,000 waits", sourceLocation: sourceLocation)
 }
 
 extension AppModel {

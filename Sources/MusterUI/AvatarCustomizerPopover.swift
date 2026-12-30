@@ -39,7 +39,7 @@ struct AvatarCustomizerPopover: View {
             Rectangle().fill(Theme.hairline).frame(height: 1)
 
             CustomizerColorGrid(
-                selection: agent.tint,
+                selection: agent.tint, finish: agent.resolvedFinish,
                 onSelectTint: selectTint
             )
         }
@@ -82,7 +82,7 @@ private extension AvatarCustomizerPopover {
     func resetToDefault() {
         agent.look = Look(matching: agent.tint)
         agent.eyeStyle = .classic
-        agent.avatarFinish = .plush
+        agent.avatarFinish = nil
         agent.customLook = nil
         onChange?()
     }
@@ -171,7 +171,7 @@ private struct FinishSegmentButton: View {
                 .padding(.horizontal, 10)
                 .frame(height: 22)
                 .background(
-                    selected ? Theme.selected : hovering ? Theme.hover : Color.clear,
+                    (selected ? Theme.selected : Theme.hover).shown(when: selected || hovering),
                     in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                 )
         }
@@ -242,7 +242,7 @@ private struct CustomizerShapeGrid: View {
                     .foregroundStyle(hoveringImport ? Theme.text : Theme.secondary)
                     .padding(.horizontal, 6)
                     .frame(height: 20)
-                    .background(hoveringImport ? Theme.hover : Color.clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .background(Theme.hover.shown(when: hoveringImport), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
                 .menuStyle(.button)
                 .buttonStyle(.quiet)
@@ -259,7 +259,7 @@ private struct CustomizerShapeGrid: View {
                     let preview = Agent(
                         id: previewID, name: "", providerID: previewID, model: "",
                         tint: agent.tint, look: look, eyeStyle: agent.resolvedEyeStyle,
-                        avatarFinish: agent.resolvedFinish
+                        avatarFinish: agent.avatarFinish
                     )
                     AvatarChoiceTile(
                         preview: preview,
@@ -313,6 +313,7 @@ private struct CustomizerColorGrid: View {
     private static let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 6)
 
     let selection: Tint
+    let finish: AvatarFinish
     let onSelectTint: (Tint) -> Void
 
     var body: some View {
@@ -322,8 +323,8 @@ private struct CustomizerColorGrid: View {
                 .foregroundStyle(Theme.tertiary)
 
             LazyVGrid(columns: Self.columns, spacing: 6) {
-                ForEach(Tint.allCases, id: \.self) { tint in
-                    CustomizerColorDot(tint: tint, selected: selection == tint) {
+                ForEach(Tint.paletteOrder, id: \.self) { tint in
+                    CustomizerColorDot(tint: tint, finish: finish, selected: selection == tint) {
                         onSelectTint(tint)
                     }
                 }
@@ -346,12 +347,12 @@ private struct AvatarChoiceTile: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 5)
                 .background(
-                    selected ? Theme.selected : hovering ? Theme.hover : Color.clear,
+                    (selected ? Theme.selected : Theme.hover).shown(when: selected || hovering),
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(selected ? Theme.text.opacity(0.28) : Color.clear, lineWidth: 1)
+                        .strokeBorder(Theme.text.opacity(0.28).shown(when: selected), lineWidth: 1)
                 )
         }
         .buttonStyle(PressableStyle())
@@ -366,6 +367,7 @@ private struct AvatarChoiceTile: View {
 
 private struct CustomizerColorDot: View {
     let tint: Tint
+    let finish: AvatarFinish
     let selected: Bool
     let action: () -> Void
     @State private var hovering = false
@@ -373,12 +375,12 @@ private struct CustomizerColorDot: View {
     var body: some View {
         Button(action: action) {
             Circle()
-                .fill(Theme.tint(tint))
+                .fill(Theme.avatarColor(tint, finish: finish))
                 .frame(width: 18, height: 18)
                 .padding(3)
                 .overlay(
                     Circle()
-                        .strokeBorder(Theme.tint(tint).opacity(selected ? 1 : hovering ? 0.5 : 0), lineWidth: 1.5)
+                        .strokeBorder(Theme.avatarColor(tint, finish: finish).opacity(selected ? 1 : hovering ? 0.5 : 0), lineWidth: 1.5)
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: 26)
@@ -387,8 +389,8 @@ private struct CustomizerColorDot: View {
         .onHover { hovering = $0 }
         .animation(Theme.quick, value: hovering)
         .clickable()
-        .help(tint.rawValue.capitalized)
-        .accessibilityLabel(tint.rawValue.capitalized)
+        .help(tint.displayName)
+        .accessibilityLabel(tint.displayName)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

@@ -46,6 +46,10 @@ public enum TeammateWork {
                 guard seenPaths.insert(activity.subject).inserted else { continue }
                 items.append(WorkItem(id: message.id, kind: .file, title: (activity.subject as NSString).lastPathComponent,
                                       date: date, path: activity.subject))
+            } else if let files = message.activity?.files, message.activity?.status == .done {
+                for path in files where seenPaths.insert(path).inserted {
+                    items.append(WorkItem(id: message.id, kind: .file, title: (path as NSString).lastPathComponent, date: date, path: path))
+                }
             } else if let table = message.table {
                 items.append(WorkItem(id: message.id, kind: .table, title: table.title.isEmpty ? "Table" : table.title, date: date))
             } else if let chart = message.chart {

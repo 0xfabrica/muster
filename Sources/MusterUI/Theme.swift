@@ -7,17 +7,19 @@ enum Theme {
     // MARK: Surfaces
 
     /// Chat canvas.
-    static let canvas = dynamic(light: 0xFFFFFF, dark: 0x1C1C1C)
+    static let canvas = dynamic(light: 0xFFFFFF, dark: 0x131313)
     /// Sidebar: one step quieter than the canvas.
-    static let sidebar = dynamic(light: 0xF6F5F2, dark: 0x151515)
-    /// Assistant bubbles, search field.
-    static let raised = dynamic(light: 0xF1F0EC, dark: 0x282828)
+    static let sidebar = dynamic(light: 0xF6F5F2, dark: 0x101010)
+    /// Search field and raised controls.
+    static let raised = dynamic(light: 0xF1F0EC, dark: 0x202020)
     /// The message field floats a touch above the canvas.
-    static let composer = dynamic(light: 0xFFFFFF, dark: 0x242424)
+    static let composer = dynamic(light: 0xFFFFFF, dark: 0x222222)
     /// Selected sidebar row.
-    static let selected = dynamic(light: 0xE9E8E3, dark: 0x252525)
+    static let selected = dynamic(light: 0xE9E8E3, dark: 0x262626)
     /// Hovered sidebar row and pressed controls.
     static let hover = dynamic(light: 0xEFEEEA, dark: 0x1D1D1D)
+    /// A hovered library tile: between the canvas and `raised`, so the icon and pill on it stay visible.
+    static let tileHover = dynamic(light: 0xF8F7F5, dark: 0x212121)
     /// Hairlines between regions.
     static let hairline = dynamic(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.06, darkAlpha: 0.06)
     /// Borders of controls and cards, a step firmer than region hairlines.
@@ -27,13 +29,40 @@ enum Theme {
 
     /// The outline of a field being typed in.
     static let focusRing = Color.accentColor.opacity(0.6)
-    static let text = dynamic(light: 0x1F1F1E, dark: 0xECECEC)
-    static let secondary = dynamic(light: 0x787774, dark: 0x8F8F8F)
-    static let tertiary = dynamic(light: 0xA6A5A0, dark: 0x626262)
+    static let text = dynamic(light: 0x1F1F1E, dark: 0xF4F4F4)
+    static let secondary = dynamic(light: 0x65645F, dark: 0xAEAEAE)
+    static let tertiary = dynamic(light: 0x74736F, dark: 0x919191)
 
-    /// The user's own bubble is the inverse of the canvas.
-    static let userBubble = dynamic(light: 0x1F1F1E, dark: 0xECECEC)
+    /// The user's own bubble is the inverse of the canvas, or calibrated to the teammate's color
+    /// in a 1-on-1 chat (keeping >= 4.5:1 contrast with white text on every tint).
+    static let userBubble = dynamic(light: 0x1F1F1E, dark: 0xF4F4F4)
     static let userText = dynamic(light: 0xFFFFFF, dark: 0x141414)
+
+    static func userBubble(for tint: Tint?) -> Color {
+        guard let tint else { return userBubble }
+        switch tint {
+        case .sage: return dynamic(light: 0x00806B, dark: 0x0A8F79)
+        case .amber: return dynamic(light: 0xA66E00, dark: 0xB87A00)
+        case .iris: return dynamic(light: 0x5E31D9, dark: 0x6F42EB)
+        case .sky: return dynamic(light: 0x1162CC, dark: 0x1A73E8)
+        case .coral: return dynamic(light: 0xCC1F30, dark: 0xD62839)
+        case .rose: return dynamic(light: 0xC41468, dark: 0xD41B75)
+        case .mint: return dynamic(light: 0x0A8A3B, dark: 0x0E9944)
+        case .cobalt: return dynamic(light: 0x2F3CD4, dark: 0x3D4BE5)
+        case .orchid: return dynamic(light: 0x9918C7, dark: 0xAC22DE)
+        case .terracotta: return dynamic(light: 0xC44B00, dark: 0xD45506)
+        case .sand: return dynamic(light: 0x8F561A, dark: 0xA66622)
+        case .slate: return dynamic(light: 0x4A5563, dark: 0x5B6778)
+        }
+    }
+
+    static func userBubbleText(for tint: Tint?) -> Color {
+        tint == nil ? userText : Color.white
+    }
+
+    static func referenceOnUser(for tint: Tint?) -> Color {
+        tint == nil ? referenceOnUser : Color.white.opacity(0.92)
+    }
 
     static let danger = dynamic(light: 0xB4382F, dark: 0xF07A6E)
     /// Lines an edit added and removed, the only other place green and red appear.
@@ -54,15 +83,17 @@ enum Theme {
 
     // MARK: Composer
 
+    static let composerBorder = dynamic(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.16, darkAlpha: 0.19)
+
     /// A teammate, file, skill or app picked into the message field: blue and semibold, so it
     /// reads as something live rather than typed text.
     static let reference = dynamic(light: 0x2F6AD9, dark: 0x6FA3F7)
     static let referenceNS = dynamicNS(light: 0x2F6AD9, dark: 0x6FA3F7)
     /// The same, on the person's own bubble, which is the inverse of the canvas.
     static let referenceOnUser = dynamic(light: 0x9CC2F5, dark: 0x2558B8)
-    static let textNS = dynamicNS(light: 0x1F1F1E, dark: 0xECECEC)
-    static var bodyNS: NSFont { .systemFont(ofSize: 14) }
-    static var bodyEmphasisNS: NSFont { .systemFont(ofSize: 14, weight: .semibold) }
+    static let textNS = dynamicNS(light: 0x1F1F1E, dark: 0xF4F4F4)
+    static var bodyNS: NSFont { .systemFont(ofSize: Prose.size) }
+    static var bodyEmphasisNS: NSFont { .systemFont(ofSize: Prose.size, weight: .semibold) }
 
     // MARK: Code
 
@@ -90,18 +121,37 @@ enum Theme {
 
     static func tint(_ tint: Tint) -> Color {
         switch tint {
-        case .sage: dynamic(light: 0x4FA58E, dark: 0x5DBBA3)
-        case .amber: dynamic(light: 0xE29A2E, dark: 0xF0AA42)
-        case .iris: dynamic(light: 0x7A67EE, dark: 0x8F80F7)
-        case .sky: dynamic(light: 0x3E82EC, dark: 0x5694F5)
-        case .coral: dynamic(light: 0xE56B45, dark: 0xF07E5A)
-        case .rose: dynamic(light: 0xD9577E, dark: 0xE86E92)
-        case .mint: dynamic(light: 0x36B37E, dark: 0x45CC93)
-        case .cobalt: dynamic(light: 0x475CE6, dark: 0x6277FF)
-        case .orchid: dynamic(light: 0xC653C6, dark: 0xD96FD9)
-        case .terracotta: dynamic(light: 0xB85D3B, dark: 0xCC704E)
-        case .sand: dynamic(light: 0xC2A36B, dark: 0xD6B880)
-        case .slate: dynamic(light: 0x6D7B8D, dark: 0x8695A8)
+        case .sage: dynamic(light: 0x00A88D, dark: 0x14DFBE)
+        case .amber: dynamic(light: 0xD99400, dark: 0xFFCA28)
+        case .iris: dynamic(light: 0x703DF0, dark: 0xA277FF)
+        case .sky: dynamic(light: 0x1570EC, dark: 0x3A97FF)
+        case .coral: dynamic(light: 0xE62839, dark: 0xFF4757)
+        case .rose: dynamic(light: 0xE3177B, dark: 0xFF42A1)
+        case .mint: dynamic(light: 0x0EB04B, dark: 0x22DF6D)
+        case .cobalt: dynamic(light: 0x3846EB, dark: 0x6B79FF)
+        case .orchid: dynamic(light: 0xB81EEB, dark: 0xE25EFF)
+        case .terracotta: dynamic(light: 0xE85C00, dark: 0xFF7D24)
+        case .sand: dynamic(light: 0xA86622, dark: 0xDC9446)
+        case .slate: dynamic(light: 0x5A6676, dark: 0x97A2B2)
+        }
+    }
+
+    /// Bold, high-saturation avatar fills across the spectrum (red, orange, yellow, green,
+    /// turquoise, blue, indigo, violet, magenta, hot pink, caramel, graphite).
+    static func avatarColor(_ tint: Tint, finish _: AvatarFinish) -> Color {
+        switch tint {
+        case .sage: return dynamic(light: 0x00C2A2, dark: 0x00DDB8)
+        case .amber: return dynamic(light: 0xF5B300, dark: 0xFFC700)
+        case .iris: return dynamic(light: 0x7C48FF, dark: 0x9461FF)
+        case .sky: return dynamic(light: 0x167BFF, dark: 0x268BFF)
+        case .coral: return dynamic(light: 0xF52A3B, dark: 0xFF3344)
+        case .rose: return dynamic(light: 0xF51985, dark: 0xFF2994)
+        case .mint: return dynamic(light: 0x0DC452, dark: 0x16DB62)
+        case .cobalt: return dynamic(light: 0x3D4BFF, dark: 0x5564FF)
+        case .orchid: return dynamic(light: 0xCA24FF, dark: 0xDD42FF)
+        case .terracotta: return dynamic(light: 0xF76300, dark: 0xFF700A)
+        case .sand: return dynamic(light: 0xB8732A, dark: 0xCF8738)
+        case .slate: return dynamic(light: 0x667282, dark: 0x8A95A6)
         }
     }
 
@@ -158,7 +208,7 @@ enum Theme {
     /// A quiet button or link inside a card: Show more, Copy as CSV.
     static let smallButton = Font.system(size: 11.5, weight: .medium)
     /// A section's heading in the teammate panel.
-    static let panelHeading = Font.system(size: 11.5, weight: .medium)
+    static let panelHeading = Font.system(size: 13)
     /// A state in words: Ready, After sign-in, a draft's status.
     static let statusLabel = Font.system(size: 11.5, weight: .medium)
     /// A teammate's name in a small header: a handoff, the room's roster, the island.
@@ -194,8 +244,6 @@ enum Theme {
     static let backLink = Font.system(size: 12.5, weight: .medium)
     /// The title of a draft card.
     static let cardTitle = Font.system(size: 12.5, weight: .semibold)
-    /// A table's header row.
-    static let tableHeader = Font.system(size: 12.5, weight: .semibold)
     /// A field of a draft: to, subject, from.
     static let field = Font.system(size: 13)
     static let fieldEmphasis = Font.system(size: 13, weight: .medium)
@@ -211,7 +259,7 @@ enum Theme {
     static let heading1 = Font.system(size: 17, weight: .semibold)
     static let heading2 = Font.system(size: 15.5, weight: .semibold)
     /// The teammate's name at the top of its panel.
-    static let panelName = Font.system(size: 17, weight: .semibold)
+    static let panelName = Font.system(size: 17, weight: .medium)
     /// A date tile: the month over the day.
     static let dateTileMonth = Font.system(size: 9.5, weight: .bold)
     static let dateTileDay = Font.system(size: 19, weight: .medium).monospacedDigit()
@@ -368,7 +416,7 @@ enum Theme {
 
     // MARK: Metrics
 
-    static let sidebarWidth: CGFloat = 272
+    static let sidebarWidth: CGFloat = 280
     /// Height of the band the traffic lights sit in.
     static let titleBand: CGFloat = 52
     static let bubbleRadius: CGFloat = 18
@@ -377,13 +425,21 @@ enum Theme {
     static let settingsRadius: CGFloat = 14
     /// A settings page keeps to this width on a wide window.
     static let settingsColumn: CGFloat = 760
-    static let readingWidth: CGFloat = 720
+    static let readingWidth: CGFloat = 768
     /// Every card in a conversation shares one width, so their edges line up.
     static let cardWidth: CGFloat = 560
     /// The teammate panel beside a chat, and how far the person may drag it.
     static let panelWidth: CGFloat = 280
+    static let panelWide: CGFloat = 320
+    static let chatMinimum: CGFloat = 420
+    static let panelDivider: CGFloat = 1
+    static let panelScrim = Color.black.opacity(0.32)
+    static let panelShadow = Color.black.opacity(0.22)
+    static let panelBlur: CGFloat = 12
     /// A short explanation opened from an info glyph.
     static let tipWidth: CGFloat = 320
+    /// The teammate editor: balanced two-pane studio sheet (identity rail + tabbed settings).
+    static let teammateEditor = CGSize(width: 940, height: 708)
     /// The sheet that shows a file a message points at.
     static let previewWidth: CGFloat = 760
     static let previewHeight: CGFloat = 560
@@ -396,14 +452,76 @@ enum Theme {
     /// A path in a message that opens its file: the system accent, as a link.
     static let fileLink = Color.accentColor
 
+    // MARK: Other apps overlay and Quick Ask metrics
+
+    enum DesktopOverlay {
+        static let pad: CGFloat = 10
+        static let calloutHeight: CGFloat = 46
+        static let minPanelWidth: CGFloat = 240
+        static let stackSpacing: CGFloat = 6
+        static let ringRadius: CGFloat = 10
+        static let ringLineWidth: CGFloat = 2
+        static let pulseLineWidth: CGFloat = 2.5
+        static let ringFillOpacity: Double = 0.08
+        static let calloutSpacing: CGFloat = 8
+        static let avatarSize: CGFloat = 18
+        static let calloutTextSpacing: CGFloat = 1
+        static let badgeSpacing: CGFloat = 5
+        static let calloutHorizontalPadding: CGFloat = 10
+        static let calloutVerticalPadding: CGFloat = 6
+        static let calloutRadius: CGFloat = 12
+        static let shadowOpacity: Double = 0.14
+        static let shadowRadius: CGFloat = 8
+        static let shadowY: CGFloat = 3
+    }
+
+    enum QuickAsk {
+        static let holdInterval: TimeInterval = 0.35
+        static let disabledOpacity = 0.45
+        static let width: CGFloat = 560
+        static let outerPadding: CGFloat = 12
+        static let outerRadius: CGFloat = 22
+        static let innerRadius: CGFloat = 14
+        static let sectionSpacing: CGFloat = 10
+        static let stripSpacing: CGFloat = 8
+        static let chipSpacing: CGFloat = 5
+        static let modeSpacing: CGFloat = 4
+        static let pillHorizontalPadding: CGFloat = 8
+        static let pillVerticalPadding: CGFloat = 3
+        static let actionButtonSize: CGFloat = 28
+    }
+
+    enum Live {
+        static let optionHeight: CGFloat = 22
+        static let capsuleWidth: CGFloat = 396
+        static let outerPadding: CGFloat = 12
+        static let outerRadius: CGFloat = 20
+        static let innerPadding: CGFloat = 10
+        static let innerRadius: CGFloat = 12
+        static let inputRadius: CGFloat = 16
+        static let inputHeight: CGFloat = 34
+        static let sectionSpacing: CGFloat = 8
+        static let controlSpacing: CGFloat = 6
+        static let avatarSize: CGFloat = 26
+        static let controlHeight: CGFloat = 28
+        static let statusLineMinHeight: CGFloat = 34
+        static let pillHorizontalPadding: CGFloat = 8
+        static let pillVerticalPadding: CGFloat = 3
+        static let topMargin: CGFloat = 18
+        static let screenGlowWidth: CGFloat = 4
+        static let screenGlowCornerRadius: CGFloat = 10
+    }
+
     // MARK: Motion
 
     /// How long something shown on hover stays after the pointer leaves, so it can be reached.
     static let hoverLinger = Duration.milliseconds(350)
     /// Space a row keeps under its bubble for the reaction chips that hang below it.
     static let reactionRoom: CGFloat = 14
-    /// The row under a reply that holds its actions and time while the pointer is on it.
-    static let actionRow: CGFloat = 26
+    /// Between a bubble and the actions beside it.
+    static let actionGap: CGFloat = 4
+    /// A card that asks the person something: a question, an approval.
+    static let askRadius: CGFloat = 18
     /// How much a quiet control brightens under the pointer (dark), or darkens by half (light).
     static let hoverLift: Double = 0.08
     /// How long the pointer rests on an @mention before its teammate's card opens.
@@ -526,6 +644,12 @@ struct PressableStyle: ButtonStyle {
     }
 }
 
+extension Color {
+    /// This color, or the same one at no opacity: how a fill or a border comes and goes. Never
+    /// `on ? color : .clear`: that is transparent black, and a fade to it passes through dark gray.
+    func shown(when on: Bool) -> Color { opacity(on ? 1 : 0) }
+}
+
 extension View {
     /// The pointing hand over anything that does something when clicked. macOS 15 and later;
     /// on 14 the arrow stays.
@@ -587,7 +711,7 @@ struct ChromeButton: View {
                 .font(.system(size: 13, weight: isOn ? .medium : .regular))
                 .foregroundStyle(hovering || isOn ? Theme.text : Theme.secondary)
                 .frame(width: 28, height: 28)
-                .background(isOn ? Theme.selected : hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background((isOn ? Theme.selected : Theme.hover).shown(when: isOn || hovering), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .frame(width: 36, height: 36)
         }
         .buttonStyle(PressableStyle())
@@ -634,7 +758,7 @@ extension EnvironmentValues {
 }
 
 extension View {
-    /// The floating layer (toolbars, the message field, notices) in Liquid Glass on macOS 26,
+    /// Floating controls and notices in Liquid Glass on macOS 26,
     /// over the same shape filled with `fallback` before it. Content (bubbles, cards, faces)
     /// never gets glass: it stays in Muster's warm neutrals.
     func glassSurface<S: Shape>(_ shape: S, fallback: Color, ring: Bool = false, interactive: Bool = false) -> some View {
@@ -647,6 +771,9 @@ extension View {
     /// took its tint from the wallpaper and from Night Shift, and turned green behind the words;
     /// glass stays on the small controls that float over content. One call, so every sheet matches.
     func sheetSurface() -> some View { background(Theme.canvas) }
+
+    /// A popover's ground. The system's glass let the conversation read through the words in it.
+    func popoverSurface() -> some View { presentationBackground(Theme.composer) }
 
     /// macOS grouped Forms right-align section footers by default; keep every footer left-aligned.
     func formFooter() -> some View {
@@ -672,6 +799,226 @@ private struct GlassSurface<S: Shape>: ViewModifier {
             content
                 .background(fallback, in: shape)
                 .overlay { if ring { shape.stroke(Theme.hairlineStrong, lineWidth: 1) } }
+        }
+    }
+}
+
+extension Theme {
+    /// Tables in a reply: denser than prose, so more of them fits.
+    enum Table {
+        static let header = Font.system(size: 11.5, weight: .medium)
+        static let cell = Font.system(size: 12.5)
+        static let actionIcon = Font.system(size: 9.5, weight: .medium)
+        static let action: CGFloat = 22
+        static let footer: CGFloat = 30
+        static let inset: CGFloat = 10
+        static let rowPadding: CGFloat = 7
+        /// The cell's font, to measure text before it is laid out.
+        @MainActor static let measure = NSFont.systemFont(ofSize: 12.5)
+        /// Before a row's first cell, for the chevron that opens it.
+        static let gutter: CGFloat = 30
+        /// A state in its color.
+        static let pill: CGFloat = 20
+        static let readerBar: CGFloat = 54
+        /// The chosen one of a row of choices, lifted off their ground.
+        static let segment = dynamic(light: 0xFFFFFF, dark: 0x3C3C3C)
+        static let control: CGFloat = 30
+        /// A long column wraps down to this before the table scrolls sideways, and gets the wider
+        /// one once it does.
+        static let narrowestColumn: CGFloat = 110
+        static let scrollingColumn: CGFloat = 220
+    }
+
+    /// The band around the notch, open.
+    enum Island {
+        static let width: CGFloat = 400
+        /// The most it hangs under the notch.
+        static let tallest: CGFloat = 420
+        static let rows = 4
+        static let row: CGFloat = 42
+        static let inset: CGFloat = 8
+        // Concentric: the rows' corners plus the inset.
+        static let rowRadius: CGFloat = 12
+        static let radius: CGFloat = 20
+        static let openDelay = Duration.milliseconds(90)
+        static let closeDelay = Duration.milliseconds(260)
+        /// How long it stays open when it opened by itself.
+        static let noticeSeconds = 7.0
+    }
+
+    enum AddMenu {
+        static let width: CGFloat = 254
+        static let pickerWidth: CGFloat = 356
+        static let inset: CGFloat = 6
+        static let rowInset: CGFloat = 10
+        static let gap: CGFloat = 8
+        static let row: CGFloat = 34
+        static let result: CGFloat = 46
+        static let icon: CGFloat = 20
+        static let radius: CGFloat = 8
+        static let panelRadius = radius + inset
+        static let resultLimit = 5
+        static let slashWidth: CGFloat = 460
+        static let slashLimit = 7
+        static let title = Font.system(size: 13.5, weight: .regular)
+        static var searchNS: NSFont { .systemFont(ofSize: 13) }
+        static let selectedText = Color.white.opacity(0.85)
+    }
+
+    enum Conversation {
+        static let name = Font.system(size: 14, weight: .medium)
+        static let detail = Font.system(size: 13)
+        static let avatar: CGFloat = 38
+        static let rowRadius: CGFloat = 13
+        static let rowPadding: CGFloat = 8
+        static let previewHeight: CGFloat = 16
+        static let inset: CGFloat = 12
+        static let panelRowHeight: CGFloat = 42
+        static let panelActionGap: CGFloat = 6
+        static let routineGap: CGFloat = 10
+        static let routineIcon: CGFloat = 18
+        static let routineLineGap: CGFloat = 2
+        static let routineHeight: CGFloat = 52
+        static let timelineGap: CGFloat = 10
+        static let editPadding: CGFloat = 20
+        static let editWidth: CGFloat = 480
+        static let editLines = 3...10
+        static let chipIcon: CGFloat = 16
+        static let chipClose: CGFloat = 18
+        static let chipHeight: CGFloat = 26
+        static let chipTitleLimit: CGFloat = 170
+        static let draftPicture: CGFloat = 64
+        static let postAvatar: CGFloat = 32
+        static let replyMinHeight: CGFloat = 52
+        static let postVerified = dynamic(light: 0x087BD3, dark: 0x319FFC)
+        static let postWidth: CGFloat = 414
+        static let postGap: CGFloat = 12
+        static let postPeek: CGFloat = 36
+        static let excerptLines = 5
+        static let edge: CGFloat = 0.5
+        static let rim: CGFloat = 1
+        static let shortFooter: CGFloat = 480
+        static let folderLimit: CGFloat = 200
+        static let shortFolderLimit: CGFloat = 94
+        static let sendHover: Double = 0.85
+        static let fieldPadding: CGFloat = 8
+        static let fieldInset: CGFloat = 4
+        static let fieldRadius = target / 2 + fieldInset
+        static let button: CGFloat = 30
+        static let target: CGFloat = 36
+        static let buttonFill = dynamic(light: 0xF1F0EC, dark: 0x343434)
+        static let buttonHover = dynamic(light: 0xE2E1DC, dark: 0x454545)
+        static let fieldShadow = Color.black.opacity(0.09)
+        static let shadowRadius: CGFloat = 9
+        static let shadowY: CGFloat = 3
+    }
+
+    enum Prose {
+        static let size: CGFloat = 15
+        static let body = Font.system(size: size)
+        static let emphasis = Font.system(size: size, weight: .semibold)
+        static let insetX: CGFloat = 16
+        static let insetY: CGFloat = 13
+        static let userInsetX: CGFloat = 15
+        static let userInsetY: CGFloat = 10
+        static let looseInset: CGFloat = 4
+        static let surface = dynamic(light: 0xF4F3F0, dark: 0x1E1E1E)
+        static let border = dynamic(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.07, darkAlpha: 0.08)
+        static let line: CGFloat = 4
+        static let block: CGFloat = 12
+        static let item: CGFloat = 8
+        static let heading: CGFloat = 8
+    }
+
+    enum Onboarding {
+        /// The card takes what the window gives it, up to here, so a long list of brains fits.
+        static let cardHeight: CGFloat = 720
+        static let footer: CGFloat = 70
+    }
+
+    /// The field of dots behind the first launch and the empty places.
+    nonisolated enum Dots {
+        static let pitch: CGFloat = 4
+        static let dot: CGFloat = 2
+        /// One loop of the moving light: slow, and at few frames, so the dots switch rather than slide.
+        static let frames = 72
+        static let framesPerSecond = 9.0
+        /// Where an empty chat is lit from, faintly.
+        static let corner = DotLight(x: 1, y: 0, reach: 0.95, strength: 0.62)
+    }
+
+    /// The name floating over a chat, and what opens under it.
+    enum Header {
+        static let avatar: CGFloat = 24
+        static let title = Font.system(size: 15, weight: .medium)
+        static let tool: CGFloat = 34
+        static let toolSpacing: CGFloat = 0
+        static let toolsRoom: CGFloat = 200
+        static let searchLeading: CGFloat = 86
+        static let searchGap: CGFloat = 8
+        static let searchHeight: CGFloat = 34
+        static let toolInset: CGFloat = 12
+        static let shadow = Color.black.opacity(0.10)
+        static let blur: CGFloat = 7
+        static let lift: CGFloat = 2
+        static let pill: CGFloat = 38
+        static let widest: CGFloat = 260
+        static let card: CGFloat = 288
+        static let row: CGFloat = 30
+        /// The most a search shows before it scrolls: the short list never does.
+        static let list: CGFloat = 380
+        /// How far below the band the conversation is still fading in.
+        static let fade: CGFloat = 14
+    }
+
+    enum Render {
+        static let radius: CGFloat = 12
+        static let action: CGFloat = 26
+        static let actionIcon = Font.system(size: 11.5, weight: .medium)
+        static let bar: CGFloat = 36
+        /// The bar of a sheet, which also holds its Done button.
+        static let sheetBar: CGFloat = 48
+        static let inset: CGFloat = 12
+        static let phone: CGFloat = 375
+        static let historyHeight: CGFloat = 36
+        /// One step in the chat: a search, a command, a call to an app.
+        static let stepLine: CGFloat = 26
+        /// Every step starts with an icon this wide, this far in, so their words line up.
+        static let stepIcon: CGFloat = 16
+        static let stepInset: CGFloat = 4
+        static let mediaHeight: CGFloat = 216
+        /// A tall picture or a reel stops here.
+        static let tallestMedia: CGFloat = 420
+        static let soundHeight: CGFloat = 96
+        /// A page preview takes its content's height, between these.
+        static let pageHeight: ClosedRange<CGFloat> = 96...420
+        static let pageLoading: CGFloat = 280
+        static let diffWash = 0.1
+        static let coverIcon = Font.system(size: 19, weight: .medium)
+        static let coverButton: CGFloat = 48
+        static let surface = dynamic(light: 0xFFFFFF, dark: 0x202020)
+        static let toolbar = dynamic(light: 0xFAFAF9, dark: 0x262626)
+        static let landscape = dynamic(light: 0x716C61, dark: 0xC4BFB5)
+        static let transition = Animation.spring(response: 0.29, dampingFraction: 1)
+    }
+}
+
+extension Theme.Render {
+    static let readerWidth: CGFloat = 880
+    static let readerHeight: CGFloat = 600
+    static let readerSizes: [CGFloat] = [11, 12, 13, 14, 16, 18, 21, 24]
+    static let codeLeading: CGFloat = 4
+    static let gutter = Theme.dynamic(light: 0x88867F, dark: 0x96948F)
+    static let historyIcon: CGFloat = 26
+}
+
+extension View {
+    func floatingCapsule(fill: Color = Theme.composer, border: Color = Theme.hairlineStrong) -> some View {
+        background {
+            Capsule().fill(fill)
+                .padding(Theme.Conversation.rim)
+                .background(border, in: Capsule())
+                .allowsHitTesting(false)
         }
     }
 }

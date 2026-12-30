@@ -68,6 +68,43 @@ struct RoutineTests {
         AppModel.offline(store: store, secrets: MemorySecrets.keyed, makeProvider: { _, _ in provider }, clock: { now.value })
     }
 
+    @Test func switchingARoutinePreservesRehearsalAndSkipsMissedRuns() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Locked(date(2, 7))
+        let model = model(ScriptedProvider(text: ""), now: now)
+        let agent = try #require(model.agents.first)
+        let brief = model.addRoutine(for: agent.id, title: "Draft", instructions: "Write a draft.",
+                                     schedule: .every(hours: 2), dryRun: true)
+        model.setRoutineEnabled(false, for: brief.id)
+        now.value = date(2, 12)
+        #expect(model.runDueRoutines().isEmpty)
+        #expect(!model.comingUp(for: agent.id).contains { $0.title == brief.title })
+        model.setRoutineEnabled(true, for: brief.id)
+        now.value = date(2, 13)
+        model.setRoutineEnabled(true, for: brief.id)
+        var expected = brief
+        expected.nextRun = date(2, 14)
+        #expect(model.routine(brief.id) == expected)
+        #expect(model.comingUp(for: agent.id).contains { $0.title == brief.title && $0.at == expected.nextRun })
+    }
+
+    @Test func switchingAWakeUpKeepsItsTimeAndDoesNotRestoreADeletedRoutine() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Locked(date(2, 7))
+        let model = model(ScriptedProvider(text: ""), now: now)
+        let agent = try #require(model.agents.first)
+        var once = model.addRoutine(for: agent.id, title: "Check", instructions: "Check in.", schedule: .once)
+        once.nextRun = date(2, 9)
+        model.updateRoutine(once)
+        model.setRoutineEnabled(false, for: once.id)
+        now.value = date(2, 8)
+        model.setRoutineEnabled(true, for: once.id)
+        #expect(model.routine(once.id) == once)
+        model.deleteRoutine(once.id)
+        model.setRoutineEnabled(true, for: once.id)
+        #expect(model.routine(once.id) == nil)
+    }
+
     @Test func aRoutineRunsWhenItsTimeComes() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let now = Locked(date(2, 7))

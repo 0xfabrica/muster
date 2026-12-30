@@ -12,10 +12,13 @@ struct SettingsLabeledGroup<Content: View>: View {
     let title: String
     /// One quiet line under the title, about the whole group.
     var detail: String?
+    /// Kept clear at the right of the title and its line, for a button laid over that corner.
+    var trailing: CGFloat = 0
     @ViewBuilder let content: Content
 
-    init(_ title: String, detail: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String, detail: String? = nil, trailing: CGFloat = 0, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.trailing = trailing
         self.detail = detail
         self.content = content()
     }
@@ -34,6 +37,7 @@ struct SettingsLabeledGroup<Content: View>: View {
                 }
             }
             .padding(.leading, 2)
+            .padding(.trailing, trailing)
             SettingsGroup { content }
         }
     }

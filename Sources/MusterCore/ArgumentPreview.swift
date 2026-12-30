@@ -26,6 +26,13 @@ public enum ArgumentFields {
         }
     }
 
+    /// The one argument that says what a call was about, for its line in the chat.
+    public static func highlight(_ json: String) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return nil }
+        let telling = ["query", "q", "title", "subject", "name", "path", "url", "repo", "id"]
+        return telling.lazy.compactMap { text(object[$0]) }.first { !$0.isEmpty } ?? parse(json)?.first?.value
+    }
+
     /// `due_date` and `dueDate` both read "Due date".
     static func label(_ key: String) -> String {
         var words: [String] = []

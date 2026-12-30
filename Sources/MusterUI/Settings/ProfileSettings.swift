@@ -117,7 +117,10 @@ struct ProfileSettings: View {
         var counts: [Int: Int] = [:]
         for day in history.days { counts[calendar.component(.weekday, from: day.date), default: 0] += day.count }
         guard let top = counts.max(by: { $0.value < $1.value }), top.value > 0 else { return "Nothing yet" }
-        return calendar.standaloneWeekdaySymbols[top.key - 1].localizedCapitalized
+        // The interface is in English whatever the Mac's language is.
+        var english = calendar
+        english.locale = Locale(identifier: "en_GB")
+        return english.standaloneWeekdaySymbols[top.key - 1]
     }
 
     private static func days(_ count: Int) -> String { count == 1 ? "1 day" : "\(count.formatted()) days" }

@@ -105,23 +105,48 @@ extension AppModel {
         }
     }
 
-    /// Rewinds a chat to a message sent by the person (removing that message and everything after
-    /// it) and returns its text so the composer can let the person edit and resend it.
-    @discardableResult
-    public func rewindToEdit(messageID: UUID, in agentID: UUID) -> String? {
+    /// Editing never mutates the chat until the person confirms the replacement.
+    public struct PromptEdit: Identifiable {
+        public let id: UUID
+        public let agentID: UUID
+        fileprivate let tail: ArraySlice<ChatMessage>
+        public var original: ChatMessage { tail[tail.startIndex] }
+        public var laterCount: Int { tail.count - 1 }
+    }
+
+    public func prepareEdit(_ messageID: UUID, in agentID: UUID) -> PromptEdit? {
         guard !isStreaming(agentID), agent(agentID) != nil else { return nil }
-        var extracted: String?
-        state.updateConversation(for: agentID) { conversation in
-            guard let index = conversation.messages.firstIndex(where: { $0.id == messageID }),
-                  conversation.messages[index].role == .user,
-                  conversation.messages[index].author == nil
-            else { return }
-            extracted = conversation.messages[index].content
-            conversation.messages.removeSubrange(index...)
+        let history = messages(for: agentID)
+        guard let index = Conversation.messageIndex(messageID, in: history),
+              history[index].role == .user, history[index].author == nil, history[index].routineID == nil
+        else { return nil }
+        return PromptEdit(id: messageID, agentID: agentID, tail: history[index...])
+    }
+
+    /// Reject changes made while the editor was open, including a new reply or a posting card.
+    public func resendEdit(_ edit: PromptEdit, text: String, retaining files: [Reference]) -> String? {
+        guard let current = prepareEdit(edit.id, in: edit.agentID),
+              current.tail.elementsEqual(edit.tail),
+              !current.tail.contains(where: { publishingXDraftIDs.contains($0.id) }) else {
+            return "Chat changed. Reopen this message."
         }
-        guard let text = extracted else { return nil }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else {
+            return "Add a message or file."
+        }
+        let originalFiles = edit.original.attachments ?? []
+        guard files.allSatisfy({ originalFiles.contains($0) && fileURL(for: $0) != nil }) else {
+            return "Remove missing files to resend."
+        }
+        let replyID = edit.original.replyTo?.messageID
+        if let replyID, message(replyID, in: edit.agentID) == nil {
+            return "Original reply unavailable."
+        }
+        state.updateConversation(for: edit.agentID) { conversation in
+            conversation.messages.removeSubrange(current.tail.startIndex...)
+        }
+        send(text, to: edit.agentID, references: files, replyingTo: replyID)
         save()
-        return text
+        return nil
     }
 
     // MARK: Draft persistence & prompt history
@@ -143,7 +168,11 @@ extension AppModel {
 
     /// Compact one-line preview of a saved draft for the sidebar row, or nil when empty.
     public func draftPreview(for id: UUID) -> String? {
-        guard let raw = drafts[id] else { return nil }
+        guard let raw = drafts[id] else {
+            let chips = composerSelections[.chat(id)]?.chips ?? composerSelections[.room(id)]?.chips ?? []
+            guard let first = chips.first else { return nil }
+            return chips.count == 1 ? first.title : "\(first.title) +\(chips.count - 1)"
+        }
         let compact = raw
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -298,6 +327,7 @@ extension AppModel {
             if subject.hasPrefix("delete") { return "Delete" }
             if subject.hasPrefix("run") { return "Run" }
         }
+        if activity.kind == .picture { return "Make" }
         return [.command, .operate, .fillLogin, .fillCard, .fillAddress].contains(activity.kind) ? "Run" : "Allow"
     }
 }

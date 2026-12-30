@@ -7,6 +7,7 @@ import SwiftUI
 struct ComposerTextView: NSViewRepresentable {
     enum Key { case up, down, tab, enter, escape }
 
+    @Environment(\.isEnabled) private var isEnabled
     @Binding var text: String
     /// Words to set in the reference style wherever they appear: "@Rentals", "/brand-voice".
     let highlights: [String]
@@ -51,7 +52,7 @@ struct ComposerTextView: NSViewRepresentable {
         scroll.documentView = view
         context.coordinator.view = view
         DispatchQueue.main.async {
-            view.window?.makeFirstResponder(view)
+            if view.isEditable { view.window?.makeFirstResponder(view) }
             context.coordinator.restyle()
         }
         return scroll
@@ -60,6 +61,7 @@ struct ComposerTextView: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let view = context.coordinator.view else { return }
+        context.coordinator.setEnabled(isEnabled, in: view)
         if view.string != text {
             view.string = text
             view.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
@@ -67,7 +69,9 @@ struct ComposerTextView: NSViewRepresentable {
         context.coordinator.restyle()
         if context.coordinator.focusToken != focusToken {
             context.coordinator.focusToken = focusToken
-            DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+            DispatchQueue.main.async {
+                if view.isEditable { view.window?.makeFirstResponder(view) }
+            }
         }
     }
 
@@ -76,10 +80,30 @@ struct ComposerTextView: NSViewRepresentable {
         var parent: ComposerTextView
         weak var view: NSTextView?
         var focusToken = 0
+        private var restoreFocus = false
+        private var measurementPending = false
 
         init(_ parent: ComposerTextView) {
             self.parent = parent
             focusToken = parent.focusToken
+        }
+
+        func setEnabled(_ enabled: Bool, in view: NSTextView) {
+            guard enabled != view.isEditable else { return }
+            if !enabled, let window = view.window, window.firstResponder === view {
+                restoreFocus = true
+                window.makeFirstResponder(nil)
+            }
+            view.isSelectable = enabled
+            view.isEditable = enabled
+            if enabled && restoreFocus {
+                restoreFocus = false
+                DispatchQueue.main.async { [weak view] in
+                    guard let view, view.isEditable, let window = view.window,
+                          window.firstResponder === window || window.firstResponder == nil else { return }
+                    window.makeFirstResponder(view)
+                }
+            }
         }
 
         func textDidChange(_ notification: Notification) {
@@ -108,19 +132,33 @@ struct ComposerTextView: NSViewRepresentable {
             }
             storage.endEditing()
             view.typingAttributes = [.font: Theme.bodyNS, .foregroundColor: Theme.textNS]
+            scheduleMeasurement()
+        }
 
-            guard let layout = view.layoutManager, let container = view.textContainer else { return }
+        // AppKit may rewrap after SwiftUI's update, even without a text change.
+        func scheduleMeasurement() {
+            guard !measurementPending else { return }
+            measurementPending = true
+            DispatchQueue.main.async { [weak self] in
+                self?.measure()
+            }
+        }
+
+        private func measure() {
+            measurementPending = false
+            guard let view, view.frame.width > 0, let layout = view.layoutManager, let container = view.textContainer else { return }
             layout.ensureLayout(for: container)
             let lineHeight = layout.defaultLineHeight(for: Theme.bodyNS)
             let used = max(layout.usedRect(for: container).height, lineHeight)
             let height = min(max(used, ComposerTextView.minHeight), lineHeight * ComposerTextView.maxLines)
             if abs(parent.height - height) > 0.5 {
-                DispatchQueue.main.async { self.parent.height = height }
+                parent.height = height
             }
             (view.enclosingScrollView)?.hasVerticalScroller = used > height + 1
         }
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard textView.isEditable else { return true }
             switch selector {
             case #selector(NSResponder.moveUp(_:)): return parent.onKey(.up)
             case #selector(NSResponder.moveDown(_:)): return parent.onKey(.down)
@@ -145,12 +183,19 @@ struct ComposerTextView: NSViewRepresentable {
 private final class SubmittingTextView: NSTextView {
     var coordinator: ComposerTextView.Coordinator?
 
+    override func setFrameSize(_ newSize: NSSize) {
+        let previousWidth = frame.width
+        super.setFrameSize(newSize)
+        if previousWidth != frame.width { coordinator?.scheduleMeasurement() }
+    }
+
     /// Pictures and Finder files too, so Paste stays on when the pasteboard holds no text.
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
         super.readablePasteboardTypes + [.png, .tiff, .fileURL]
     }
 
     override func paste(_ sender: Any?) {
+        guard isEditable else { return }
         if coordinator?.parent.onPaste(.general) == true { return }
         super.paste(sender)
     }

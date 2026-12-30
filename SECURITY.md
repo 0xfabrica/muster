@@ -39,7 +39,7 @@ without backports to older ones.
 Full access is a deliberate, per-teammate choice made by the person in the chat's permissions menu.
 A teammate in Full access runs `run_command` with no approval card and no `sandbox-exec` profile, so
 its commands use the person's own permissions and can change anything the person can. It also stops
-asking before it reads a web page. The mode exists because a sandbox cannot nest: a harness that
+asking before it reads a web page or uses its own connectors, to read or to change things. The mode exists because a sandbox cannot nest: a harness that
 opens its own profile (SwiftPM's manifest sandbox is the usual case) dies inside Muster's, so Full
 access is the reliable way to build or test such a project from Muster.
 
@@ -47,7 +47,8 @@ Ask first and Auto keep both fences: every `run_command` waits for Run or Deny, 
 under Muster's profile, or under the outer sandbox when Muster itself already runs inside one. If
 `sandbox-exec` is missing or will not start, Muster refuses to run shell commands rather than run
 them unfenced. File tools stay inside the teammate's folder even in Full access. Sending, posting,
-paying, deleting, and connectors that change things still ask the person.
+paying and deleting through Muster, connector tools their server marks as destructive, and connectors
+lent for one message still ask the person.
 
 A report is in scope when it shows a way to put a teammate into Full access without the person's
 choice, to change its permissions from a tool, a web page, an imported teammate or another person,

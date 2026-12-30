@@ -11,10 +11,13 @@ public enum OpenAIModels {
     /// Newest first, the order the picker offers them in. A model the account does not have is
     /// still listed, greyed out, so the person can see what the plan leaves out instead of guessing.
     public static let known: [Known] = [
-        Known(id: "gpt-6-luna", name: "GPT-6 Luna"),
-        Known(id: "gpt-6-astra", name: "GPT-6 Astra"),
+        Known(id: "gpt-6.3-astra", name: "GPT-6.3 Astra"),
+        Known(id: "gpt-6.2-sol", name: "GPT-6.2 Sol"),
+        Known(id: "gpt-6.2-astra", name: "GPT-6.2 Astra"),
         Known(id: "gpt-6.1-luna", name: "GPT-6.1 Luna"),
         Known(id: "gpt-6.1-terra", name: "GPT-6.1 Terra"),
+        Known(id: "gpt-6-luna", name: "GPT-6 Luna"),
+        Known(id: "gpt-6-astra", name: "GPT-6 Astra"),
         Known(id: "gpt-5.6-terra", name: "GPT-5.6 Terra"),
         Known(id: "gpt-5.6-luna", name: "GPT-5.6 Luna"),
         Known(id: "gpt-5-mini", name: "GPT-5 Mini"),

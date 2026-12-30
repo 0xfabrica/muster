@@ -14,3 +14,9 @@ reminder not to ask. Not now tells it to say what is left and stop, rather than 
 
 **No approval of its own.** Handing over changes nothing on the Mac; the person does whatever is
 done. It still needs Other apps switched on, like every computer-use tool.
+
+**Amendment ([ADR 0058](0058-other-apps-sessions-modes-and-native-migration.md)).** Protected
+controls (passwords, payment details, one-time codes, CAPTCHAs and secure fields) trigger handover
+before reading values, typing or capturing. While any handover is active, observation and capture
+are suspended across *all* desktop sessions — not only the calling teammate's cached look — and
+prior observations are invalidated until the person finishes.

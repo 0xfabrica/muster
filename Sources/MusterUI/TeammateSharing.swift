@@ -26,20 +26,14 @@ public enum TeammateSharing {
         UTType(filenameExtension: CrewFile.fileExtension, conformingTo: .json) ?? .json
     }
 
-    /// A crew or teammate file, a Markdown agent, or a folder of them (a project's own agents
-    /// included): what it holds is shown before anything is added.
-    public static func importTeammates(into model: AppModel) {
+    /// Asks for something the import sheet can read: a file, or a folder of agents.
+    static func chooseImport() -> URL? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [crewType, type, .json, UTType(filenameExtension: "md") ?? .plainText]
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.message = "Choose a crew or teammate file, an agent written in Markdown, or a folder of agents."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            model.pendingCrew = try model.previewCrew(at: url)
-        } catch {
-            show("Nothing to bring in there", error.localizedDescription)
-        }
+        panel.message = "Choose a crew or teammate file, a Markdown agent, or a folder of agents."
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     public static func exportCrew(from model: AppModel) {

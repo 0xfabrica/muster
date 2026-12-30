@@ -1,5 +1,5 @@
 import Foundation
-import MusterCore
+@testable import MusterCore
 import Testing
 
 /// Typing @ or / in the message field: what is offered, and what reaches the model.
@@ -160,5 +160,84 @@ struct ComposerTests {
         // Unmatched slash query: the menu still opens, with a way to browse skills.
         #expect(model.suggestions(for: "/zzzz", in: .room(room.id)).isEmpty)
         #expect(ComposerToken.current(in: "/zzzz")?.trigger == .command)
+    }
+}
+
+extension ComposerTests {
+    @Test func pendingFilesStayInTheirConversationAndReportPartialImports() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (model, ids) = try crew()
+        let lead = try #require(ids["Lead"])
+        let rentals = try #require(ids["Rentals"])
+        let report = directory.appendingPathComponent("report.csv")
+        try "date,total".write(to: report, atomically: true, encoding: .utf8)
+        let missing = directory.appendingPathComponent("missing.txt")
+        let failures = model.attachFiles([missing, report, directory], in: .chat(lead))
+        #expect(failures == ["missing.txt", directory.lastPathComponent])
+        #expect(model[composer: .chat(lead)].failedFiles == failures)
+        #expect(model.draftPreview(for: lead) == "report.csv")
+        let room = model.addRoom(memberIDs: [rentals, lead])
+        #expect(model[composer: .room(room.id)].chips.isEmpty)
+        #expect(model.attachFiles([report], in: .room(room.id)).isEmpty)
+        #expect(model[composer: .room(room.id)].references(in: "") == [.file(agentID: rentals, path: "Attachments/report.csv")])
+        model.selectedAgentID = lead
+        #expect(model[composer: .chat(lead)].references(in: "") == [.file(agentID: lead, path: "Attachments/report.csv")])
+        #expect(model[composer: .chat(rentals)].chips.isEmpty)
+        model[composer: .chat(lead)] = ComposerSelection()
+        #expect(model.draftPreview(for: lead) == nil)
+        #expect(model.draftPreview(for: room.id) == "report.csv")
+        model.deleteRoom(room.id)
+        #expect(model[composer: .room(room.id)].chips.isEmpty)
+    }
+
+    @Test func inlineReferencesDeduplicateAgainstChipsAndRespectRemovedWords() {
+        var selection = ComposerSelection()
+        let skill = Suggestion(reference: .skill("voice"), title: "Voice", detail: "", insert: "/voice")
+        let file = Suggestion(reference: .file(agentID: UUID(), path: "notes.txt"), title: "Notes", detail: "", insert: "@notes.txt")
+        selection.chips = [skill]
+        selection.picked = [file, skill]
+        #expect(selection.references(in: "/voice @notes.txt") == [skill.reference, file.reference])
+        #expect(selection.references(in: "Something else") == [skill.reference])
+    }
+}
+
+extension ComposerTests {
+    @Test func skillSearchRanksNamesAndNeverCrowdsOutCommands() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (model, ids) = try crew()
+        let lead = try #require(ids["Lead"])
+        for n in 1...14 {
+            _ = try model.installSkill(SkillTemplate(id: "helper-\(n)", name: "Helper \(n)",
+                summary: "Review copy and invoices.", category: "Writing", symbol: "pencil", body: "Polish the text."))
+        }
+        let place = ComposerPlace.chat(lead)
+        model.append(ChatMessage(role: .user, content: "Hello"), to: lead)
+        let all = model.suggestions(for: "/", in: place)
+        #expect(all.count > AppModel.suggestionLimit)
+        #expect(all.contains { $0.reference == .skill("helper-14") })
+        #expect(all.contains { $0.reference == .slashCommand(.copy) })
+        #expect(model.suggestions(for: "/copy", in: place).first?.reference == .slashCommand(.copy))
+        #expect(model.suggestions(for: "my existing message /copy", in: place).allSatisfy {
+            if case .skill = $0.reference { true } else { false }
+        })
+        let list = model.composerItems(.skills, in: place)
+        #expect(Suggestion.matching(list, query: "Hélper_14").first?.reference == .skill("helper-14"))
+        #expect(Suggestion.matching(list, query: "/helper-14").count == 1)
+        #expect(Suggestion.matching(list, query: "invoices").count == 14)
+        #expect(model.composerItems(.apps, in: .room(UUID())).isEmpty)
+    }
+
+    @Test func slashAndLibraryShareOneRemovableSkillAndKeepDraft() {
+        let skill = Suggestion(reference: .skill("copy"), title: "Copy", detail: "Write", insert: "/copy")
+        var state = ComposerSelection()
+        state.includeSkill(skill)
+        let draft = state.addSkill(skill, replacingTokenIn: "Polish this\n/cop")
+        #expect(draft == "Polish this\n")
+        #expect(state.chips == [skill])
+        #expect(state.references(in: draft) == [.skill("copy")])
+        state.chips = []
+        #expect(state.references(in: draft).isEmpty)
+        #expect(state.addSkill(skill, replacingTokenIn: "no slash") == "no slash")
+        #expect(state.chips.isEmpty)
     }
 }

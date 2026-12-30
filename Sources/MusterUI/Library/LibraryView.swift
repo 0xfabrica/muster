@@ -26,9 +26,9 @@ public struct LibraryView: View {
 
         var subtitle: String {
             switch self {
-            case .connectors: "Apps your teammates can use as tools. Connect one once, switch it on per teammate."
-            case .skills: "Instructions a teammate loads when a task calls for them. Any Agent Skills folder works."
-            case .teammates: "Teammates ready to go: a job, instructions and the connectors it needs."
+            case .connectors: "Apps your teammates can use as tools."
+            case .skills: "Reusable instructions loaded when needed."
+            case .teammates: "Ready-made teammates with tools and routines."
             }
         }
     }
@@ -59,7 +59,7 @@ public struct LibraryView: View {
     public var body: some View {
         HStack(spacing: 0) {
             rail
-            Rectangle().fill(Theme.hairline).frame(width: 1)
+            Rectangle().fill(Theme.hairline).frame(width: 1).background(Theme.canvas)
             VStack(spacing: 0) {
                 header
                 SearchCapsule(text: $query, prompt: "Search \(section.title.lowercased())")
@@ -68,7 +68,7 @@ public struct LibraryView: View {
                 Group {
                     switch section {
                     case .connectors: ConnectorsPane(query: query)
-                    case .skills: SkillsPane(query: query)
+                    case .skills: SkillsPane(query: query, onUse: dismiss)
                     case .teammates: TeammatesPane(query: query, open: $template) { dismiss() }
                     }
                 }

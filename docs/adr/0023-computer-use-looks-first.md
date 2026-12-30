@@ -29,3 +29,9 @@ Muster downloads one pinned version of the npm package Vercel Labs publishes, ch
 pinned SHA-256, and keeps only the native binary and its macOS helper in
 `~/Library/Application Support/Muster/Tools`, searched before the PATH. No Node and no Terminal;
 a new version is a new pin in `DesktopInstaller`. An npm install still works.
+
+**Amendment ([ADR 0058](0058-other-apps-sessions-modes-and-native-migration.md)).** Backend
+availability is now separated from `agent-desktop`'s CLI path (`toolURL()`). External CLI
+installation remains required only for the legacy `AgentDesktop` adapter, which is preserved for
+rollback, while native Accessibility backends report availability and Accessibility permission
+directly without requiring a downloaded CLI.

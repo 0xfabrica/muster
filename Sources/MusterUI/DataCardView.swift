@@ -9,27 +9,30 @@ struct DataTableCard: View {
     let message: ChatMessage
     let table: DataTable
     let agentID: UUID
+    @State private var order = TableOrder()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(table.title)
-                .font(Theme.bodyEmphasis)
-                .foregroundStyle(Theme.text)
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
+            RenderBar(title: table.title, icon: "tablecells") {
+                TableExportMenu(title: table.title, header: table.columns, rows: order.indices(table.rows).map { table.rows[$0] }, compact: true)
+                TableExpandButton(title: table.title, header: table.columns, rows: table.rows, order: $order)
+            }
+            // Rows with a button keep their own layout; any other table reads and sorts like the
+            // ones in a reply.
+            if table.actionLabel == nil {
+                TableGrid(header: table.columns, rows: table.rows, inline: { AttributedString($0) }, order: $order)
+            } else { VStack(spacing: 0) {
                 cells(table.columns, header: true, index: nil)
                 ForEach(Array(table.rows.enumerated()), id: \.offset) { index, row in
-                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    Divider()
                     cells(row, header: false, index: index)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            TableCopyButtons(header: table.columns, rows: table.rows)
+            .padding(.horizontal, Theme.Render.inset)
+            .padding(.vertical, 6) }
         }
-        .padding(12)
-        .frame(maxWidth: Theme.cardWidth, alignment: .leading)
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .frame(maxWidth: Theme.cardWidth)
+        .renderPanel()
     }
 
     private func cells(_ values: [String], header: Bool, index: Int?) -> some View {
@@ -76,8 +79,9 @@ struct DataChartCard: View {
     /// The color of the teammate that drew it: its numbers read as its own.
     var tint: Color = Theme.secondary
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Bars grow from the axis once, when the card first shows.
-    @State private var grown = false
+    @State private var kind: DataChart.Kind?
+    @State private var selection: String?
+    private var mode: DataChart.Kind { kind ?? chart.kind }
 
     /// Fixed to the data, so the axis stays put while the bars grow into it (supports negative values).
     private var yDomain: ClosedRange<Double> {
@@ -87,44 +91,57 @@ struct DataChartCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(chart.title)
-                .font(Theme.bodyEmphasis)
-                .foregroundStyle(Theme.text)
-            Chart(Array(chart.points.enumerated()), id: \.offset) { item in
-                let point = item.element
-                let value = grown || reduceMotion ? point.value : 0
-                if chart.kind == .line {
-                    AreaMark(x: .value("Label", point.label), y: .value("Value", value))
-                        .foregroundStyle(LinearGradient(colors: [tint.opacity(0.22), tint.opacity(0)], startPoint: .top, endPoint: .bottom))
-                        .interpolationMethod(.monotone)
-                    LineMark(x: .value("Label", point.label), y: .value("Value", value))
-                        .foregroundStyle(tint)
-                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                        .interpolationMethod(.monotone)
-                    PointMark(x: .value("Label", point.label), y: .value("Value", value))
-                        .foregroundStyle(tint)
-                        .symbolSize(22)
-                } else {
-                    BarMark(x: .value("Label", point.label), y: .value("Value", value), width: .ratio(0.55))
-                        .foregroundStyle(tint.gradient)
-                        .clipShape(.rect(cornerRadius: 5))
-                }
+        VStack(spacing: 0) {
+            RenderBar(title: chart.title, icon: "chart.xyaxis.line") {
+                RenderAction(title: "Bar chart", icon: "chart.bar.fill", active: mode == .bar) { kind = .bar }
+                RenderAction(title: "Line chart", icon: "chart.line.uptrend.xyaxis", active: mode == .line) { kind = .line }
             }
-            .chartYScale(domain: yDomain)
-            .chartLegend(.hidden)
-            .frame(height: 160)
-            .onAppear {
-                if reduceMotion {
-                    grown = true
-                } else {
-                    withAnimation(.spring(response: 0.6, dampingFraction: 0.85).delay(0.1)) { grown = true }
+            HStack {
+                if let point = chart.points.first(where: { $0.label == selection }) ?? chart.points.last {
+                    Text(point.label).foregroundStyle(Theme.secondary).lineLimit(1)
+                    Text(point.value.formatted()).foregroundStyle(Theme.text).monospacedDigit()
+                    .contentTransition(reduceMotion ? .identity : .numericText())
                 }
+                Spacer()
+            }
+            .font(Theme.cardHeader).padding(.horizontal, 16).frame(height: 34)
+            plot.id(mode).transition(.opacity)
+                .help("Hover over the chart to inspect values")
+                .padding(.horizontal, 16).padding(.bottom, 16)
+        }
+        .frame(maxWidth: Theme.cardWidth)
+        .renderPanel()
+        .animation(reduceMotion ? nil : Theme.Render.transition, value: mode)
+    }
+
+    private var plot: some View {
+        Chart(Array(chart.points.enumerated()), id: \.offset) { item in
+            let point = item.element
+            let value = point.value
+            if mode == .line {
+                AreaMark(x: .value("Label", point.label), y: .value("Value", value))
+                    .foregroundStyle(LinearGradient(colors: [tint.opacity(0.22), tint.opacity(0)], startPoint: .top, endPoint: .bottom))
+                    .interpolationMethod(.monotone)
+                LineMark(x: .value("Label", point.label), y: .value("Value", value))
+                    .foregroundStyle(tint)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                    .interpolationMethod(.monotone)
+                PointMark(x: .value("Label", point.label), y: .value("Value", value))
+                    .foregroundStyle(tint)
+                    .symbolSize(selection == point.label ? 68 : 24)
+            } else {
+                BarMark(x: .value("Label", point.label), y: .value("Value", value), width: .ratio(0.45))
+                    .foregroundStyle(tint.gradient)
+                    .opacity(selection == nil || selection == point.label ? 1 : 0.4)
+                    .clipShape(.rect(cornerRadius: 5))
             }
         }
-        .padding(12)
-        .frame(maxWidth: Theme.cardWidth, alignment: .leading)
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .chartYScale(domain: yDomain)
+        .chartLegend(.hidden)
+        .frame(height: 160)
+        .chartXSelection(value: $selection)
+        .animation(reduceMotion ? nil : Theme.quick, value: selection)
+        .onDisappear { selection = nil }
     }
 }
 
@@ -161,7 +178,7 @@ struct DocumentCard: View {
         }
         .padding(12)
         .frame(maxWidth: Theme.cardWidth, alignment: .leading)
-        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .renderPanel()
     }
 
     private func reveal() {

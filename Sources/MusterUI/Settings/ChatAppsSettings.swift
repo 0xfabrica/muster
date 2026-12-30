@@ -61,7 +61,7 @@ struct ChatAppsSettings: View {
                                 CopyCommandPill(command: "/start \(code)", help: "Copy pairing command")
                             }
                             if model.telegram != nil {
-                                Button("Disconnect") { model.disconnectTelegram() }
+                                Button("Disconnect…") { Removal.telegram(from: model).ask() }
                                     .buttonStyle(SecondaryButtonStyle())
                             }
                         }
@@ -119,7 +119,7 @@ struct ChatAppsSettings: View {
                     if link.chatID != nil {
                         Text("Paired with @\(link.botName)")
                     } else if let code = model.telegramPairingCode {
-                        Text("Send @\(link.botName): /\u{2060}start\u{00A0}\(code)").textSelection(.enabled)
+                        Text("Send /\u{2060}start\u{00A0}\(code) to @\(link.botName)").textSelection(.enabled)
                     } else {
                         Text("@\(link.botName) is waiting to be paired")
                     }
@@ -182,7 +182,7 @@ private struct SlackSection: View {
                                 if link.userID != nil {
                                     Text("Paired in \(link.team)")
                                 } else if let code = model.slackPairingCode {
-                                    Text("DM the app: pair \(code)").textSelection(.enabled)
+                                    Text("Message the app: pair \(code)").textSelection(.enabled)
                                 } else {
                                     Text("Waiting to be paired in \(link.team)")
                                 }
@@ -203,7 +203,7 @@ private struct SlackSection: View {
                     CopyCommandPill(command: "pair \(code)", help: "Copy pairing command")
                 }
                 if model.slack != nil {
-                    Button("Disconnect") { model.disconnectSlack() }
+                    Button("Disconnect…") { Removal.slack(from: model).ask() }
                         .buttonStyle(SecondaryButtonStyle())
                 }
             }
@@ -271,7 +271,7 @@ private struct CopyCommandPill: View {
             Pasteboard.copy(command)
             copied = true
         } label: {
-            Label(copied ? "Copied" : "Copy code", systemImage: copied ? "checkmark" : "doc.on.doc")
+            Label(copied ? "Copied" : "Copy Code", systemImage: copied ? "checkmark" : "doc.on.doc")
         }
         .buttonStyle(.pill)
         .settles($copied, to: false, after: 1.6)

@@ -21,9 +21,9 @@ public struct AppIconView: View {
             // Three of the crew, peeking up from the bottom edge, looking at you.
             Canvas { context, _ in
                 let crew: [(Look, Color, CGRect, CGPoint)] = [
-                    (.bloom, Color(red: 0.36, green: 0.73, blue: 0.64), CGRect(x: 10, y: 300, width: 420, height: 420), CGPoint(x: 0.45, y: -0.55)),
-                    (.star, Color(red: 0.56, green: 0.5, blue: 0.97), CGRect(x: 420, y: 250, width: 420, height: 420), CGPoint(x: -0.45, y: -0.55)),
-                    (.pebble, Color(red: 0.94, green: 0.67, blue: 0.26), CGRect(x: 170, y: 420, width: 490, height: 490), CGPoint(x: 0, y: -0.7)),
+                    (.bloom, Theme.avatarColor(.sage, finish: .flat), CGRect(x: 10, y: 220, width: 420, height: 420), CGPoint(x: 0.22, y: -0.35)),
+                    (.star, Theme.avatarColor(.iris, finish: .flat), CGRect(x: 415, y: 214, width: 420, height: 420), CGPoint(x: -0.45, y: -0.55)),
+                    (.pebble, Theme.avatarColor(.amber, finish: .flat), CGRect(x: 170, y: 430, width: 490, height: 490), CGPoint(x: 0, y: -0.7)),
                 ]
                 for (look, color, rect, gaze) in crew {
                     Character.draw(
@@ -36,6 +36,7 @@ public struct AppIconView: View {
             .clipShape(tile)
         }
         .frame(width: 1024, height: 1024)
+        .environment(\.colorScheme, dark ? .dark : .light)
     }
 }
 

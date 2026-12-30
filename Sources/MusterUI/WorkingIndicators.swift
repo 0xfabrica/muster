@@ -55,12 +55,12 @@ struct ShimmerText: View {
 struct ReasoningDisclosure: View {
     let text: String
     let seconds: Double?
-    var live = false
+    /// Since when it has been thinking, while it still is: this is then the one line that says so.
+    var since: Date?
     @State private var open = false
     @State private var hovering = false
 
     private var title: String {
-        if live { return "Thinking" }
         guard let seconds else { return "Thought" }
         return seconds < 1 ? "Thought for a moment" : "Thought for \(Int(seconds.rounded())) s"
     }
@@ -70,17 +70,26 @@ struct ReasoningDisclosure: View {
             Button {
                 open.toggle()
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 8) {
                     Image(systemName: "brain")
                         .font(Theme.Glyph.fold)
-                    Text(title)
+                        .frame(width: Theme.Render.stepIcon)
+                    if let since {
+                        // Seconds change once a second, not every frame.
+                        TimelineView(.periodic(from: since, by: 1)) { context in
+                            ShimmerText(text: "Thinking · \(max(0, Int(context.date.timeIntervalSince(since)))) s")
+                                .monospacedDigit()
+                        }
+                    } else {
+                        Text(title)
+                    }
                     Image(systemName: "chevron.right")
                         .font(Theme.Glyph.foldChevron)
                         .rotationEffect(.degrees(open ? 90 : 0))
                 }
                 .font(Theme.foldLabel)
                 .foregroundStyle(hovering ? Theme.secondary : Theme.tertiary)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, Theme.Render.stepInset)
                 .frame(height: 20)
                 .contentShape(Rectangle())
             }

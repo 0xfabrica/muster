@@ -15,6 +15,7 @@ in [the ADRs](adr). This page says where to look.
 | `Muster` | Scenes, menus and the app delegate. Nothing else. | `MusterUI`, `MusterCore` |
 | `MusterSnapshot` | Renders the real UI with `AppState.demo` to a PNG, for review. | `MusterUI`, `MusterCore` |
 | `MusterCoreTests` | Swift Testing, against `MusterCore` only. | `MusterCore` |
+| `MusterUITests` | Swift Testing, for what needs AppKit itself (Drive's own events). | `MusterCore`, `MusterUI` |
 
 Imports run one way: the app knows the views, the views know the core, the core knows neither.
 Anything that can be tested lives in the core, so a view only reads the model and calls it.
@@ -55,19 +56,27 @@ handoffs (`runTools`, `runTool`, `performTool`, `askTeammate`) live in
 | `AppModel+DataCards` | Tables, charts and documents in the chat | 0019 |
 | `AppModel+Google` | The person's own Google client, its accounts and their apps | 0021, 0049 |
 | `AppModel+MacApps` | Calendar, Reminders and Contacts through Apple's frameworks | 0017 |
-| `AppModel+ComputerUse` | Looking at and operating other apps, a step at a time | 0023, 0024, 0025 |
+| `AppModel+ComputerUse` | Looking at and operating other apps, a step at a time, plus desktop modes and availability | 0023, 0024, 0025, 0058 |
 | `AppModel+Daytona`, `+DaytonaTools` | Daytona credentials, per-teammate cloud computers and approval-gated remote commands | 0051 |
+| `AppModel+Pictures`, `ImageMaker` | `make_image`, and what connectors send as bytes, kept in `media/` | 0073 |
 | `AppModel+Vault` | Logins, cards and addresses in the Keychain | 0026, 0031, 0035 |
 | `AppModel+Calls` | Calls, voice notes, and the voice they are said in | 0018, 0042 |
+| `AppModel+Live` | Persistent Live voice sessions, local app switching, voice interruptions and optional Realtime transport | 0042, 0058, 0060 |
+| `AppModel+FullLive` | Opt-in Full Live / Drive: physical `CGEvent` Drive, ScreenCaptureKit/camera streams, kill-switch and local sound/gesture armed triggers | 0059, 0060, 0061 |
 | `AppModel+ChatApps` | Telegram and Slack | 0029, 0030 |
 | `AppModel+Sharing` | A teammate or the crew as a file, and the import preview | 0027, 0048 |
 | `AppModel+Storage` | What Muster keeps on disk, clearing it, putting a file back | 0041 |
 | `AppModel+Folders` | Headings in the sidebar | |
 
 Plain types sit beside them, one subject a file: `Models.swift` (teammates, messages, the state),
-`ChatProvider.swift` (one protocol for every brain, ADR 0002), `Daytona.swift` (documented Daytona
+`ChatProvider.swift` (one protocol for every brain, ADR 0002), `GeminiTools.swift` (Muster's tools
+for Gemini plan, over a private loopback MCP server, ADR 0070), `Daytona.swift` (documented Daytona
 control-plane and toolbox REST client), `Tools.swift` (the workspace fence),
-`Timeline.swift`, `StorageReport.swift`, `CrewImport.swift`, and so on. Each starts with a line
+`Timeline.swift`, `ConversationHistory.swift` (finding messages that left the window),
+`Scratchpad.swift` (a teammate's durable notes), `PendingApprovalRecord.swift` (an approval that
+outlives a quit), `BackgroundHandoff.swift` (a teammate that keeps working after its asker's
+turn), `ComputerUseModel.swift` (the screen brain a teammate can hand work to), `StorageReport.swift`, `CrewImport.swift`, `AppModel+BrainChoices.swift` (the models offered under a name),
+`RoomAddress.swift` (who a message in a room is for, ADR 0005), and so on. Each starts with a line
 saying what it is.
 
 ## One answer
@@ -92,7 +101,7 @@ saying what it is.
 | What | Where |
 |---|---|
 | Teammates, chats, rooms, routines, settings, usage | `~/Library/Application Support/Muster/state.json` (`StateStore`), with a daily copy in `Backups/` |
-| Keys, tokens, passwords, cards, address lines, the calendar feed's path | The Keychain, never `state.json` or logs |
+| Keys, tokens, passwords, cards, address lines, the calendar feed's path | The Keychain, never `state.json` or logs: keys and tokens in one item, the vault's in one each (ADR 0072) |
 | A teammate's own files and attachments | `Workspaces/<teammate id>/`, or the project folder the person picked |
 | Daytona computer metadata | `state.json`; API keys stay in Keychain and short-lived toolbox tokens stay in memory |
 | Long tool output for `read_output` | `Spill/<teammate id>/`, cleaned after a week |
@@ -162,15 +171,17 @@ Daytona publishes a supported create API.
 - **How teammates work together**: 0004 handoffs, 0005 rooms, 0028 chains, 0022 reactions and
   replies, 0045 mentions of the person.
 - **The harness**: 0014 turns that survive hiccups, 0033 plans and checks, 0038 jobs, 0039 context,
-  0040 rare tools, 0041 undo, 0046 timeline.
+  0040 rare tools, 0041 undo, 0046 timeline, 0062 searching earlier messages, 0063 the loop
+  guard, 0064 approvals that outlive a quit, 0065 background handoffs, 0066 searching the rooms
+  a teammate is in, 0067 scratchpads, 0068 the computer-use model, 0069 routine webhooks, 0072 the shared Keychain item, 0073 pictures.
 - **Fences**: 0006 sandbox and approvals, 0024 each step in another app asks, 0025 the person takes
   over for secrets, 0026, 0031 and 0035 the vault.
 - **Brains**: 0020 ChatGPT plan, 0034 the person's own coding agents, 0043 plans and balances, 0044
-  Codex.
-- **Reaching out**: 0009, 0013 and 0016 connectors, 0017 Mac apps, 0021 and 0049 Google, 0023 computer use,
+  Codex, 0070 Gemini plan through Antigravity CLI.
+- **Reaching out**: 0009, 0013 and 0016 connectors, 0017 Mac apps, 0021 and 0049 Google, 0023, 0058 and 0059 computer use,
   0029 Telegram, 0030 Slack, 0012 drafts, 0051 Daytona cloud computers.
 - **Memory and time**: 0007 memory, 0010 recall, 0008 routines, 0047 routines in Calendar.
-- **In the chat**: 0019 data cards, 0018 voice notes, 0042 calls, 0036 and 0037 streaming, 0050
+- **In the chat**: 0019 data cards, 0018 voice notes, 0042 calls, 0060 Live, 0061 Full Live / Drive, 0036 and 0037 streaming, 0050
   motion.
 - **Teammates as things**: 0011 skills and templates, 0015 project folders, 0027 a teammate as a
   file, 0032 imported characters, 0048 bringing a crew.

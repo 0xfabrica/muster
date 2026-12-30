@@ -30,6 +30,26 @@ struct CustomLookTests {
         #expect(throws: CustomLookError.self) { try SVGPath.parse("M0 0 X 5 5") }
     }
 
+    @Test func builtInCharactersDefaultToFlatAndHonorSavedChoices() throws {
+        var agent = Agent(name: "Mira", providerID: UUID(), model: "", tint: .iris)
+        for look in Look.allCases {
+            agent.look = look
+            #expect(agent.resolvedFinish == .flat)
+        }
+        agent.avatarFinish = .plush
+        agent.eyeStyle = .curious
+        let saved = try JSONEncoder().encode(agent)
+        let restored = try JSONDecoder().decode(Agent.self, from: saved)
+        #expect(restored.resolvedFinish == .plush)
+        #expect(restored.resolvedEyeStyle == .curious)
+
+        agent.avatarFinish = nil
+        agent.customLook = CustomLook(name: "Box", path: "M20 20 H80 V80 H20 Z")
+        #expect(agent.resolvedFinish == .plush)
+        agent.avatarFinish = .flat
+        #expect(agent.resolvedFinish == .flat)
+    }
+
     @Test func theOpenAvatarFormatIsRead() throws {
         let json = #"{"version":1,"id":"box","name":"Box","body":{"path":"M20 20 H80 V80 H20 Z"},"eyes":{"x":50,"y":46,"spacing":15,"scale":1}}"#
         let look = try CustomLook.read(Data(json.utf8))

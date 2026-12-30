@@ -20,11 +20,11 @@ struct ConnectorsSettings: View {
                 emptyState
             } else {
                 HStack(spacing: 8) {
-                    Text("Configured")
+                    Text("Added")
                         .font(Theme.settingTitle)
                         .foregroundStyle(Theme.text)
                     Spacer(minLength: 8)
-                    Button("Add connector") { showingLibrary = true }
+                    Button("Add Connector") { showingLibrary = true }
                         .buttonStyle(SecondaryButtonStyle())
                 }
 
@@ -35,7 +35,7 @@ struct ConnectorsSettings: View {
                             ConnectorRow(
                                 connector: connector,
                                 onEdit: { editing = connector },
-                                onRemove: { model.deleteConnector(connector.id) }
+                                onRemove: { Removal.connector(connector, from: model).ask() }
                             )
                         }
                     }
@@ -77,7 +77,7 @@ struct ConnectorsSettings: View {
                 .font(Theme.rowDetail)
                 .foregroundStyle(Theme.tertiary)
                 .multilineTextAlignment(.center)
-            Button("Add connector") { showingLibrary = true }
+            Button("Add Connector") { showingLibrary = true }
                 .buttonStyle(PrimaryButtonStyle())
                 .padding(.top, 4)
         }
@@ -165,7 +165,7 @@ private struct ConnectorRow: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
-        .background(hovering ? Theme.hover.opacity(0.6) : .clear)
+        .background(Theme.hover.opacity(0.6).shown(when: hovering))
         .onHover { hovering = $0 }
         .animation(Theme.quick, value: hovering)
     }
@@ -196,14 +196,14 @@ private struct ConnectorMenu: View {
                 .disabled(!connector.enabled)
             Button("Edit…", action: onEdit)
             Divider()
-            Button("Remove", role: .destructive, action: onRemove)
+            Button("Remove…", role: .destructive, action: onRemove)
         } label: {
             Image(systemName: "ellipsis")
                 .font(Theme.Glyph.menuButton)
                 .foregroundStyle(hovering ? Theme.text : Theme.secondary)
                 .frame(width: 28, height: 28)
                 .background(
-                    hovering ? Theme.hover : .clear,
+                    Theme.hover.shown(when: hovering),
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                 )
                 .frame(width: 30, height: 30)

@@ -36,30 +36,128 @@ public struct Call: Equatable, Sendable {
 
 /// Hears one turn of the person's speech.
 public protocol CallListening: AnyObject, Sendable {
-    /// Returns what the person said once they pause, or nil when stopped first. Reports how loud
-    /// they are as it goes.
+    /// Returns what the person said once they pause or `finish()` is called, or nil when cancelled
+    /// via `stop()`. Reports how loud they are as it goes.
     func listen(level: @escaping @Sendable (Double) -> Void) async throws -> String?
-    /// Ends the turn now; `listen` returns what it had, or nil.
+    /// Cancels the turn immediately and discards any partial words; `listen` resolves to nil.
     func stop()
+    /// Stops recording and flushes any partial words recognized so far (used by push-to-talk release).
+    func finish()
+}
+
+public extension CallListening {
+    func finish() { stop() }
 }
 
 public enum CallError: Error, Equatable, LocalizedError {
     case notAllowed(String)
     case unavailable
+    case onDeviceSpeechUnavailable
 
     public var errorDescription: String? {
         switch self {
         case let .notAllowed(what): "Muster may not use \(what). Allow it in System Settings ▸ Privacy & Security."
         case .unavailable: "Speech recognition is not available on this Mac right now."
+        case .onDeviceSpeechUnavailable: "On-device speech recognition is unavailable for this language on this Mac. Download offline dictation in System Settings or enable remote audio explicitly."
+        }
+    }
+}
+
+/// Pure state machine coordinating speech authorization races, partial transcription buffering,
+/// finalize-on-release vs cancel-on-stop, so `SpeechListener` behavior is unit-tested offline.
+public struct SpeechTurnState: Equatable, Sendable {
+    public enum Phase: Equatable, Sendable {
+        case authorizing
+        case listening
+        case finalizing
+        case finished
+    }
+
+    public var phase: Phase = .authorizing
+    public var heard: String = ""
+    public var stoppedBeforeStart: Bool = false
+    public var finishedBeforeStart: Bool = false
+
+    public init() {}
+
+    /// Called when microphone + speech authorization completes. Returns false if stop/finish already happened.
+    public mutating func didAuthorize() -> Bool {
+        guard phase == .authorizing, !stoppedBeforeStart, !finishedBeforeStart else {
+            phase = .finished
+            return false
+        }
+        phase = .listening
+        return true
+    }
+
+    public mutating func receiveTranscript(_ text: String, isFinal: Bool) -> String?? {
+        guard phase == .listening || phase == .finalizing else { return nil }
+        heard = text
+        if isFinal {
+            phase = .finished
+            let trimmed = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .some(trimmed.isEmpty ? nil : trimmed)
+        }
+        return nil
+    }
+
+    public mutating func receiveError() -> String?? {
+        guard phase == .listening || phase == .finalizing else { return nil }
+        phase = .finished
+        let trimmed = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .some(trimmed.isEmpty ? nil : trimmed)
+    }
+
+    /// Push-to-talk release: stop audio capture and flush partial text (or resolve immediately if
+    /// already finalized/not yet started). Returns `.some(text?)` to resolve immediately, or `nil`
+    /// to wait briefly for `SFSpeechRecognizer`'s final flush before calling `finalizeTimeoutElapsed()`.
+    public mutating func requestFinish() -> String?? {
+        switch phase {
+        case .authorizing:
+            finishedBeforeStart = true
+            phase = .finished
+            return .some(nil)
+        case .listening:
+            phase = .finalizing
+            return nil
+        case .finalizing, .finished:
+            return nil
+        }
+    }
+
+    /// Bounded flush deadline expired after `requestFinish()`: emit best partial transcript seen so far.
+    public mutating func finalizeTimeoutElapsed() -> String?? {
+        guard phase == .finalizing else { return nil }
+        phase = .finished
+        let trimmed = heard.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .some(trimmed.isEmpty ? nil : trimmed)
+    }
+
+    /// Cancel: discard all partial words immediately and resolve to nil.
+    public mutating func requestCancel() -> String?? {
+        switch phase {
+        case .authorizing:
+            stoppedBeforeStart = true
+            phase = .finished
+            return .some(nil)
+        case .listening, .finalizing:
+            heard = ""
+            phase = .finished
+            return .some(nil)
+        case .finished:
+            return nil
         }
     }
 }
 
 /// The Mac's own speech recognition, on the device when it can be: the microphone through
-/// `AVAudioEngine`, words through `SFSpeechRecognizer`, and a turn ends after a short pause.
+/// `AVAudioEngine`, words through `SFSpeechRecognizer`, and a turn ends after a short pause or
+/// when `finish()` flushes the partial transcript on push-to-talk release.
 public final class SpeechListener: CallListening, @unchecked Sendable {
     /// A pause this long after some words ends the turn.
     static let pause: TimeInterval = 1.3
+    /// Bounded wait for `SFSpeechRecognizer` to flush its final result after `finish()`.
+    static let finalizeGrace: TimeInterval = 0.35
 
     private let lock = NSLock()
     private let engine = AVAudioEngine()
@@ -68,26 +166,39 @@ public final class SpeechListener: CallListening, @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var continuation: CheckedContinuation<String?, Error>?
     private var tapInstalled = false
-    private var heard = ""
+    private var turnState = SpeechTurnState()
     private var changed = Date()
+    private var finalizeDeadline: Date?
     private var lastLevel = Date.distantPast
 
     public init() {}
 
     public func listen(level: @escaping @Sendable (Double) -> Void) async throws -> String? {
+        lock.withLock {
+            turnState = SpeechTurnState()
+            changed = Date()
+            finalizeDeadline = nil
+        }
         try await Self.authorize()
         try Task.checkCancellation()
+        let canStart = lock.withLock { turnState.didAuthorize() }
+        guard canStart else { return nil }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                lock.withLock {
+                let shouldResumeNil = lock.withLock { () -> Bool in
+                    if turnState.phase == .finished { return true }
                     self.continuation = continuation
-                    heard = ""
                     changed = Date()
+                    return false
+                }
+                if shouldResumeNil {
+                    continuation.resume(returning: nil)
+                    return
                 }
                 do {
                     try start(level: level)
                 } catch {
-                    finish(throwing: error)
+                    complete(throwing: error)
                 }
             }
         } onCancel: {
@@ -95,8 +206,35 @@ public final class SpeechListener: CallListening, @unchecked Sendable {
         }
     }
 
+    /// Cancels recognition and discards any partial dictation.
     public func stop() {
-        finish(with: nil)
+        _ = lock.withLock { turnState.requestCancel() }
+        complete(with: nil, cancelTask: true)
+    }
+
+    /// Stops recording and flushes the best recognized transcript within `finalizeGrace`.
+    public func finish() {
+        let immediate = lock.withLock { () -> String?? in
+            let result = turnState.requestFinish()
+            if result == nil {
+                finalizeDeadline = Date().addingTimeInterval(Self.finalizeGrace)
+            }
+            return result
+        }
+        if let resolved = immediate {
+            complete(with: resolved, cancelTask: true)
+            return
+        }
+        // Stop audio capture immediately and end audio on the recognition request so SFSpeechRecognizer
+        // flushes its final transcription without cutting off partial words.
+        let (req, hadTap) = lock.withLock { () -> (SFSpeechAudioBufferRecognitionRequest?, Bool) in
+            let had = tapInstalled
+            tapInstalled = false
+            return (request, had)
+        }
+        if engine.isRunning { engine.stop() }
+        if hadTap { engine.inputNode.removeTap(onBus: 0) }
+        req?.endAudio()
     }
 
     private func start(level: @escaping @Sendable (Double) -> Void) throws {
@@ -121,24 +259,36 @@ public final class SpeechListener: CallListening, @unchecked Sendable {
         let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             guard let self else { return }
             if let result {
-                lock.withLock {
-                    heard = result.bestTranscription.formattedString
+                let resolved = lock.withLock { () -> String?? in
                     changed = Date()
+                    return turnState.receiveTranscript(result.bestTranscription.formattedString, isFinal: result.isFinal)
                 }
-                if result.isFinal { finish(with: lock.withLock { heard }) }
+                if let resolved { complete(with: resolved, cancelTask: false) }
             } else if error != nil {
-                let text = lock.withLock { heard }
-                finish(with: text.isEmpty ? nil : text)
+                let resolved = lock.withLock { turnState.receiveError() }
+                if let resolved { complete(with: resolved, cancelTask: true) }
             }
         }
         lock.withLock { self.task = task }
 
         let timer = DispatchSource.makeTimerSource(queue: .global())
-        timer.schedule(deadline: .now() + 0.2, repeating: 0.2)
+        timer.schedule(deadline: .now() + 0.05, repeating: 0.05)
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            let (text, quiet) = lock.withLock { (heard, Date().timeIntervalSince(changed)) }
-            if !text.isEmpty, quiet > Self.pause { finish(with: text) }
+            let now = Date()
+            let resolved = lock.withLock { () -> String?? in
+                if turnState.phase == .finalizing, let deadline = finalizeDeadline, now >= deadline {
+                    return turnState.finalizeTimeoutElapsed()
+                }
+                let text = turnState.heard
+                let quiet = now.timeIntervalSince(changed)
+                if turnState.phase == .listening, !text.isEmpty, quiet > Self.pause {
+                    turnState.phase = .finished
+                    return .some(text)
+                }
+                return nil
+            }
+            if let resolved { complete(with: resolved, cancelTask: true) }
         }
         lock.withLock { self.timer = timer }
         timer.resume()
@@ -154,18 +304,18 @@ public final class SpeechListener: CallListening, @unchecked Sendable {
         if due { level(loudness) }
     }
 
-    private func finish(with text: String?) {
-        guard let continuation = tearDown() else { return }
+    private func complete(with text: String?, cancelTask: Bool) {
+        guard let continuation = tearDown(cancelTask: cancelTask) else { return }
         continuation.resume(returning: text)
     }
 
-    private func finish(throwing error: Error) {
-        guard let continuation = tearDown() else { return }
+    private func complete(throwing error: Error) {
+        guard let continuation = tearDown(cancelTask: true) else { return }
         continuation.resume(throwing: error)
     }
 
     /// Stops the microphone and recognition; hands back who waits, once.
-    private func tearDown() -> CheckedContinuation<String?, Error>? {
+    private func tearDown(cancelTask: Bool) -> CheckedContinuation<String?, Error>? {
         let (waiting, request, task, timer, hadTap) = lock.withLock {
             defer {
                 continuation = nil
@@ -173,6 +323,7 @@ public final class SpeechListener: CallListening, @unchecked Sendable {
                 self.task = nil
                 self.timer = nil
                 tapInstalled = false
+                finalizeDeadline = nil
             }
             return (continuation, self.request, self.task, self.timer, tapInstalled)
         }
@@ -180,7 +331,7 @@ public final class SpeechListener: CallListening, @unchecked Sendable {
         if engine.isRunning { engine.stop() }
         if hadTap { engine.inputNode.removeTap(onBus: 0) }
         request?.endAudio()
-        task?.cancel()
+        if cancelTask { task?.cancel() } else { task?.finish() }
         return waiting
     }
 

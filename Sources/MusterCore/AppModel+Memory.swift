@@ -167,9 +167,11 @@ extension AppModel {
     func useMemory(_ call: ToolCall, as agent: Agent) -> String {
         struct Arguments: Decodable {
             let fact: String
+            let cue: String?
             let shareWithCrew: Bool?
             enum CodingKeys: String, CodingKey {
                 case fact
+                case cue
                 case shareWithCrew = "share_with_crew"
             }
         }
@@ -178,10 +180,11 @@ extension AppModel {
         else { return "Say the fact in `fact`." }
 
         if call.name == "remember" {
+            let stored = Self.formattedMemory(fact: arguments.fact, cue: arguments.cue)
             let shared = arguments.shareWithCrew == true
-            addMemory(arguments.fact, owner: shared ? nil : agent.id)
+            addMemory(stored, owner: shared ? nil : agent.id)
             addCard(Activity(
-                kind: .remember, subject: arguments.fact, status: .done, output: shared ? "Shared with the crew" : nil
+                kind: .remember, subject: stored, status: .done, output: shared ? "Shared with the crew" : nil
             ), to: agent.id)
             return shared ? "Remembered, and the whole crew knows it now." : "Remembered."
         }
@@ -205,9 +208,11 @@ extension AppModel {
     func useRoomMemory(_ call: ToolCall, as agent: Agent, in roomID: UUID) -> Activity? {
         struct Arguments: Decodable {
             let fact: String
+            let cue: String?
             let shareWithCrew: Bool?
             enum CodingKeys: String, CodingKey {
                 case fact
+                case cue
                 case shareWithCrew = "share_with_crew"
             }
         }
@@ -216,11 +221,12 @@ extension AppModel {
         else { return nil }
 
         if call.name == "remember" {
+            let stored = Self.formattedMemory(fact: arguments.fact, cue: arguments.cue)
             let shared = arguments.shareWithCrew == true
-            addMemory(arguments.fact, owner: nil, roomID: shared ? nil : roomID)
+            addMemory(stored, owner: nil, roomID: shared ? nil : roomID)
             return Activity(
                 kind: .remember,
-                subject: arguments.fact,
+                subject: stored,
                 status: .done,
                 output: shared ? "Shared with the crew" : "Room memory"
             )
@@ -235,16 +241,32 @@ extension AppModel {
         return Activity(kind: .forget, subject: match.text, status: .done)
     }
 
+    /// Formats a remembered lesson with an optional cue ("When <cue>: <fact>") so future turns
+    /// know exactly when the lesson applies.
+    static func formattedMemory(fact: String, cue: String?) -> String {
+        let trimmedFact = fact.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let rawCue = cue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawCue.isEmpty,
+              !trimmedFact.lowercased().hasPrefix("when ")
+        else { return trimmedFact }
+        let normalizedCue = rawCue.lowercased().hasPrefix("when ") ? rawCue : "When \(rawCue)"
+        return "\(normalizedCue): \(trimmedFact)"
+    }
+
     static let memoryTools: [ToolSpec] = [
         ToolSpec(
             name: "remember",
-            description: "Keep one short fact for future conversations: a preference, a decision, a correction, or how the person likes work done.",
+            description: "Keep one short fact or reusable lesson for future conversations: a preference, a decision, a correction, or how the person likes work done.",
             parameters: .object([
                 "type": .string("object"),
                 "properties": .object([
                     "fact": .object([
                         "type": .string("string"),
                         "description": .string("One sentence that will still make sense months from now."),
+                    ]),
+                    "cue": .object([
+                        "type": .string("string"),
+                        "description": .string("Optional trigger saying when this lesson applies (e.g. 'when running Swift tests' or 'when rendering vertical videos')."),
                     ]),
                     "share_with_crew": .object([
                         "type": .string("boolean"),

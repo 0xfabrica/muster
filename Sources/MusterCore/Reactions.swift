@@ -86,11 +86,12 @@ public enum TimelineRow: Identifiable, Equatable, Sendable {
     case steps([ChatMessage])
     /// Two or more handoffs in a row: work passed from teammate to teammate (ADR 0028).
     case chain([ChatMessage])
+    case postDrafts([ChatMessage])
 
     public var id: UUID {
         switch self {
         case let .message(message): message.id
-        case let .steps(steps), let .chain(steps): steps[0].id
+        case let .steps(steps), let .chain(steps), let .postDrafts(steps): steps[0].id
         }
     }
 
@@ -98,7 +99,7 @@ public enum TimelineRow: Identifiable, Equatable, Sendable {
     public func contains(_ id: UUID) -> Bool {
         switch self {
         case let .message(message): message.id == id
-        case let .steps(steps), let .chain(steps): steps.contains { $0.id == id }
+        case let .steps(steps), let .chain(steps), let .postDrafts(steps): steps.contains { $0.id == id }
         }
     }
 
@@ -106,7 +107,7 @@ public enum TimelineRow: Identifiable, Equatable, Sendable {
     public var first: ChatMessage {
         switch self {
         case let .message(message): message
-        case let .steps(steps), let .chain(steps): steps[0]
+        case let .steps(steps), let .chain(steps), let .postDrafts(steps): steps[0]
         }
     }
 
@@ -129,6 +130,21 @@ public enum TimelineRow: Identifiable, Equatable, Sendable {
         return Page(rows: result.rows, total: result.total)
     }
 
+    /// Connector calls that failed and then worked before the person spoke again: the teammate fixed
+    /// them itself, so they need nobody and fold with the steps around them.
+    private static func recoveredCalls(in messages: [ChatMessage]) -> Set<UUID> {
+        var worked: Set<String> = []
+        var recovered: Set<UUID> = []
+        for message in messages.reversed() {
+            if message.role == .user { worked.removeAll(); continue }
+            guard let activity = message.activity, activity.kind == .connector else { continue }
+            let tool = "\(activity.app ?? "")\u{0}\(activity.subject)"
+            if activity.status == .done { worked.insert(tool) }
+            if activity.status == .failed, worked.contains(tool) { recovered.insert(message.id) }
+        }
+        return recovered
+    }
+
     private static func makeRows(
         _ messages: [ChatMessage],
         live: Bool,
@@ -140,6 +156,7 @@ public enum TimelineRow: Identifiable, Equatable, Sendable {
         var total = 0
         var run: [ChatMessage] = []
         var handoffs: [ChatMessage] = []
+        var posts: [ChatMessage] = []
         func append(_ row: TimelineRow) {
             total += 1
             guard let limit else {
@@ -170,10 +187,24 @@ public enum TimelineRow: Identifiable, Equatable, Sendable {
             }
             handoffs = []
         }
+        func flushPosts() {
+            if posts.count > 1 { append(.postDrafts(posts)) }
+            else if let post = posts.first { append(.message(post)) }
+            posts = []
+        }
+        let recovered = recoveredCalls(in: messages)
         for (index, message) in messages.enumerated() {
-            let held = index >= turnStart && message.activity?.asked == true
-            if message.activity?.folds == true, !held {
+            if message.draft?.isXDraft == true {
+                flush()
                 flushHandoffs()
+                posts.append(message)
+                continue
+            }
+            if !posts.isEmpty { flushPosts() }
+            let held = index >= turnStart && message.activity?.asked == true
+            if message.activity?.folds == true || recovered.contains(message.id), !held {
+                flushHandoffs()
+                if run.last?.activity?.desktopHistoryApp != message.activity?.desktopHistoryApp { flush() }
                 run.append(message)
             } else if message.handoff != nil {
                 flush()
@@ -186,6 +217,8 @@ public enum TimelineRow: Identifiable, Equatable, Sendable {
         }
         flush()
         flushHandoffs()
+
+        flushPosts()
 
         // The ring contains the newest rows, split at the slot that would be overwritten next.
         if let limit, limit > 0, rows.count == limit, oldestSlot > 0 {
@@ -204,19 +237,24 @@ extension Activity {
         case .macApp, .google: arguments == nil
         case .openApps: true
         // A post in a room stays a card of its own: it is the proof that the team was told.
-        case .command, .web, .edit, .connector, .lookAt, .operate, .handOver, .loginRequest, .fillLogin, .fillCard, .fillAddress, .roomPost, .cloudComputer: false
+        case .command, .web, .edit, .connector, .lookAt, .operate, .handOver, .loginRequest, .fillLogin, .fillCard, .fillAddress, .roomPost, .picture, .cloudComputer: false
         }
         // The line that says a job ended is one quiet line; its card above holds the output.
         if jobLine == true { return true }
         return quiet && status != .failed
     }
 
-    /// Whether it joins a run of folded steps: the quiet ones, and commands and page reads that
+    /// Whether it joins a run of folded steps: the quiet ones, and commands, page reads and connector calls that
     /// ran or are running. A command waiting for a yes stays out, and so does one that failed or
     /// runs in the background, so nothing that needs the person hides in a fold.
     public var folds: Bool {
+        if status == .done, desktopHistoryApp != nil { return true }
+        // What it made is the point of the step.
+        if files?.isEmpty == false { return false }
+        // A new routine is news: it stays in view.
+        if kind == .schedule { return false }
         if isQuiet { return true }
-        return (kind == .command || kind == .web) && jobID == nil && (status == .running || status == .done)
+        return (kind == .command || kind == .web || kind == .connector) && jobID == nil && (status == .running || status == .done)
     }
 
     /// A command as its line shows it: without a leading `cd` into the folder it already runs in,
@@ -279,6 +317,7 @@ extension Activity {
             case .fillCard: add("filled", "a card", "cards")
             case .fillAddress: add("filled", "an address", "addresses")
             case .backup: add("switched to", activity.subject, activity.subject)
+            case .picture: add("made", "a picture", "pictures")
             case .roomPost: add("posted in", activity.app ?? "a room", activity.app ?? "rooms")
             case .cloudComputer: add("used", "a cloud computer", "cloud computers")
             case .handOver: add("handed over", activity.app ?? "an app", activity.app ?? "apps")
@@ -306,5 +345,30 @@ enum ListFormat {
         case 1: parts[0]
         default: parts.dropLast().joined(separator: ", ") + " and " + parts[parts.count - 1]
         }
+    }
+}
+
+extension Activity {
+    /// Only ordinary window reads and input events belong in the compact history.
+    /// Capture and transfer consent must retain their own destination and scope.
+    public var desktopHistoryApp: String? {
+        guard status == .done || status == .failed || status == .denied,
+              kind == .operate || kind == .lookAt,
+              desktopConsent == nil || desktopConsent?.purpose == .readWindow else { return nil }
+        return desktopConsent?.appName ?? app
+    }
+
+    public var desktopHistoryLabel: String {
+        let line = kind == .lookAt ? desktopConsent?.windowTitle ?? subject : subject
+        let prefix = String(line.prefix(512)).components(separatedBy: "https://").first ?? ""
+        var text = prefix.components(separatedBy: "http://").first ?? ""
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let name = desktopHistoryApp {
+            text = text.components(separatedBy: " - " + name).first ?? text
+            if text == name { text = "" }
+        }
+        if text.contains("“") && !text.contains("”") { text += "”" }
+        if kind == .lookAt { return text.isEmpty ? "Read window" : "Read · " + text }
+        return text.isEmpty ? "App action" : text
     }
 }

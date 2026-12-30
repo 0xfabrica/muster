@@ -62,11 +62,9 @@ public struct MemorySheet: View {
                     .padding(.horizontal, 12)
                     .frame(height: 34)
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                Button("Done") {
-                    add()
-                    dismiss()
-                }
-                .buttonStyle(PrimaryButtonStyle())
+                Button("Add", action: add)
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(16)
         }
@@ -142,11 +140,9 @@ public struct RoomMemorySheet: View {
                     .padding(.horizontal, 12)
                     .frame(height: 34)
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                Button("Done") {
-                    add()
-                    dismiss()
-                }
-                .buttonStyle(PrimaryButtonStyle())
+                Button("Add", action: add)
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(16)
         }

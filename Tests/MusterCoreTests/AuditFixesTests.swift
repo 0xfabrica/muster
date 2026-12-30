@@ -140,7 +140,8 @@ struct AuditHarnessFixesTests {
         await model.waitForRoom(room.id)
 
         let messages = model.room(room.id)?.messages ?? []
-        #expect(messages.contains(where: { $0.role == .user && $0.attachments == [photo] }))
+        let mine = messages.filter { $0.role == .user }
+        #expect(mine.contains { $0.attachments == [photo] })
     }
 }
 

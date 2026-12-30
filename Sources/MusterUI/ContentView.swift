@@ -4,6 +4,7 @@ import SwiftUI
 public struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var editingAgent: Agent?
+    @State private var newAgentID: UUID?
     @State private var editingRoom: Room?
     @State private var query = ""
     @State private var library: LibraryView.Section?
@@ -97,6 +98,10 @@ public struct ContentView: View {
                 previewedFile = PreviewedFile(url: file)
                 return .handled
             }
+            if url == TeammateLink.person {
+                NotificationCenter.default.post(name: .musterShowSettings, object: nil, userInfo: ["tab": SettingsView.Tab.profile.rawValue])
+                return .handled
+            }
             guard let id = TeammateLink.teammate(in: url), model.agent(id) != nil else { return .systemAction }
             UserDefaults.standard.set(true, forKey: "showsTeammatePanel")
             UserDefaults.standard.set("overview", forKey: "teammatePanelTab")
@@ -146,7 +151,7 @@ public struct ContentView: View {
                 CommandPalette(
                     initialQuery: paletteQuery ?? "",
                     onDismiss: { showingPalette = false },
-                    onNewTeammate: { editingAgent = model.addAgent() },
+                    onNewTeammate: startNewTeammate,
                     onNewRoom: { editingRoom = draftRoom() },
                     onCreateCodeReviewCrew: {
                         showingSettings = false
@@ -183,13 +188,15 @@ public struct ContentView: View {
                 .zIndex(50)
             }
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.12) : Theme.quick, value: showingPalette)
     }
 
     private func withSheets<V: View>(_ content: V) -> some View {
         content
-        .sheet(item: $editingAgent) { agent in
-            AgentEditor(agent: agent)
+        .sheet(item: $editingAgent, onDismiss: { newAgentID = nil }) { agent in
+            AgentEditor(agent: agent, isNew: newAgentID == agent.id) {
+                showingSettings = false
+                library = nil
+            }
         }
         .sheet(item: $editingRoom) { room in
             RoomEditor(room: room)
@@ -211,11 +218,8 @@ public struct ContentView: View {
         )) {
             if let id = model.shownTimelineID { AnswerTimelineSheet(id: id) }
         }
-        .sheet(isPresented: Binding(
-            get: { model.pendingCrew != nil },
-            set: { if !$0 { model.pendingCrew = nil } }
-        )) {
-            if let preview = model.pendingCrew { CrewImportSheet(preview: preview) }
+        .sheet(isPresented: Binding(get: { model.importingCrew }, set: { model.importingCrew = $0 })) {
+            CrewImportSheet()
         }
     }
 
@@ -244,7 +248,7 @@ public struct ContentView: View {
             showingSettings = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .musterNewTeammate)) { _ in
-            editingAgent = model.addAgent()
+            startNewTeammate()
         }
         .onReceive(NotificationCenter.default.publisher(for: .musterNewRoom)) { _ in
             editingRoom = draftRoom()
@@ -383,7 +387,7 @@ public struct ContentView: View {
         HStack(spacing: 0) {
             Sidebar(
                 query: $query,
-                onNewTeammate: { editingAgent = model.addAgent() },
+                onNewTeammate: startNewTeammate,
                 onNewRoom: { editingRoom = draftRoom() },
                 onEdit: { editingAgent = $0 },
                 onEditRoom: { editingRoom = $0 },
@@ -414,7 +418,7 @@ public struct ContentView: View {
                     ChatView(agent: agent, now: now, initialDraft: draft, initialReply: replying, onEdit: { editingAgent = agent })
                         .id(agent.id)
                 } else {
-                    EmptyCrew(onNewTeammate: { editingAgent = model.addAgent() })
+                    EmptyCrew(onNewTeammate: startNewTeammate)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -426,6 +430,12 @@ public struct ContentView: View {
     private func draftRoom() -> Room {
         let host = model.selectedAgentID ?? model.agents.first?.id
         return Room(name: "", memberIDs: host.map { [$0] } ?? [])
+    }
+
+    private func startNewTeammate() {
+        let draft = model.draftAgent()
+        newAgentID = draft.id
+        editingAgent = draft
     }
 }
 
@@ -440,10 +450,12 @@ private struct EmptyCrew: View {
             Text("Add a teammate and give it one job.")
                 .font(Theme.body)
                 .foregroundStyle(Theme.secondary)
-            Button("New teammate", action: onNewTeammate)
+            Button("New Teammate", action: onNewTeammate)
                 .buttonStyle(PrimaryButtonStyle())
                 .padding(.top, 6)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { DotField(light: Theme.Dots.corner, ink: Theme.text.opacity(0.35)) }
     }
 }
 
@@ -512,8 +524,6 @@ extension Notification.Name {
     public static let musterFindInConversation = Notification.Name("MusterFindInConversation")
     public static let musterFindNext = Notification.Name("MusterFindNext")
     public static let musterFindPrevious = Notification.Name("MusterFindPrevious")
-    /// Finder files dropped onto a chat or room, forwarded into its active Composer's chips.
-    public static let musterAttachDroppedFiles = Notification.Name("MusterAttachDroppedFiles")
     /// Toggle the floating Quick Ask panel from menus or the menu bar.
     public static let musterQuickAsk = Notification.Name("MusterQuickAsk")
 }

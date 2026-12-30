@@ -1,21 +1,16 @@
 import MusterCore
 import SwiftUI
 
-/// One teammate handing work to another: who, what was asked, and the answer once it is in.
-/// Clicking it opens the other teammate's conversation, where the full exchange lives. When that
-/// teammate holds its work, the answer waits here for Pass it on or Keep it.
-///
-/// Once settled cleanly without needing the person, a standalone handoff folds to a single inline
-/// line (`Teammate → Asker  summary`) that expands to the full card on click.
+/// A settled handoff opens its read-only exchange. Holds stay in the chat for approval.
 struct HandoffCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
     let handoff: Handoff
     let isLive: Bool
-    var askerID: UUID? = nil
+    let askerID: UUID
     @State private var hovering = false
-    @State private var expandedWhenSettled = false
+    @State private var showsExchange = false
 
     private var waiting: Bool { handoff.hold == .waiting }
 
@@ -29,6 +24,9 @@ struct HandoffCard: View {
     /// First non-empty line of the reply, plain text, for the compact inline summary.
     private var inlineSummary: String {
         if handoff.hold == .kept { return "Kept back" }
+        if let change = handoff.routineHandoff {
+            return change.problem == nil ? "Schedules transferred" : "Schedules unchanged"
+        }
         guard let reply = handoff.reply else { return "" }
         let first = reply.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -52,47 +50,45 @@ struct HandoffCard: View {
     var body: some View {
         if let teammate = model.agent(handoff.teammateID) {
             Group {
-                if canFoldInline && !expandedWhenSettled {
-                    compactLine(teammate: teammate, asker: askerID.flatMap { model.agent($0) })
+                if canFoldInline {
+                    compactLine(teammate: teammate, asker: model.agent(askerID))
                 } else {
                     fullCard(teammate: teammate)
                 }
             }
-            .animation(reduceMotion ? nil : Theme.settle, value: expandedWhenSettled)
-            .animation(Theme.settle, value: handoff.hold)
+            .sheet(isPresented: $showsExchange) {
+                HandoffExchange(cardID: message.id, senderID: askerID, recipientID: teammate.id)
+            }
+            .animation(reduceMotion ? nil : Theme.settle, value: handoff.hold)
         }
     }
 
-    /// Single-line inline handoff (`Teammate → Asker  summary`), expandable on click.
-    private func compactLine(teammate: Agent, asker: Agent?) -> some View {
+    /// Centered quiet divider (`Messaged [avatar] Name · summary`), opening the exchange sheet on click.
+    private func compactLine(teammate: Agent, asker _: Agent?) -> some View {
         Button {
-            expandedWhenSettled = true
+            showsExchange = true
         } label: {
             HStack(spacing: 6) {
+                Text("Messaged")
+                    .font(Theme.rowDetail)
+                    .foregroundStyle(Theme.tertiary)
                 AgentAvatar(agent: teammate, size: 17, mood: .idle)
                 Text(teammate.name)
                     .font(Theme.rowDetail.weight(.medium))
-                    .foregroundStyle(Theme.text)
+                    .foregroundStyle(hovering ? Theme.text : Theme.secondary)
                     .lineLimit(1)
                     .layoutPriority(1)
-                if let asker {
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 9.5, weight: .semibold))
+                if let change = handoff.routineHandoff {
+                    Text("·")
                         .foregroundStyle(Theme.tertiary)
-                    AgentAvatar(agent: asker, size: 17, mood: .idle)
-                    Text(asker.name)
-                        .font(Theme.rowDetail.weight(.medium))
-                        .foregroundStyle(Theme.secondary)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                }
-                if !inlineSummary.isEmpty {
-                    Text(inlineSummary)
+                    Text(change.problem == nil ? "Schedules transferred" : "Schedules unchanged")
                         .font(Theme.rowDetail)
                         .foregroundStyle(Theme.secondary)
                         .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.leading, 2)
+                } else if handoff.hold == .kept {
+                    Text("· Kept back")
+                        .font(Theme.rowDetail)
+                        .foregroundStyle(Theme.tertiary)
                 }
                 if let label = outcomeLabel {
                     Text(label)
@@ -102,28 +98,24 @@ struct HandoffCard: View {
                         .padding(.vertical, 1.5)
                         .background(Theme.hover, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
-                Image(systemName: "chevron.down")
-                    .font(Theme.Glyph.chevron)
-                    .foregroundStyle(hovering ? Theme.secondary : Theme.tertiary)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
             .frame(height: 28)
-            .background(hovering ? Theme.hover : .clear, in: Capsule())
+            .background(Theme.hover.shown(when: hovering), in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.quiet)
         .onHover { hovering = $0 }
         .animation(Theme.quick, value: hovering)
         .clickable()
-        .help("Expand handoff from \(teammate.name)")
-        // Keep the leading avatar flush with cards and bubbles when the hover pill is invisible.
-        .padding(.leading, -8)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .help("View exchange with \(teammate.name)")
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 2)
     }
 
     private func fullCard(teammate: Agent) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
                 Button {
                     model.selectedAgentID = teammate.id
                 } label: {
@@ -132,18 +124,10 @@ struct HandoffCard: View {
                 .buttonStyle(PressableStyle())
                 .help("Open \(teammate.name)")
 
-                if canFoldInline {
-                    Button { expandedWhenSettled = false } label: {
-                        Image(systemName: "chevron.up")
-                            .font(Theme.Glyph.chevron)
-                            .foregroundStyle(Theme.tertiary)
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressableStyle())
-                    .clickable()
-                    .help("Collapse handoff")
-                }
+                Button("View exchange") { showsExchange = true }
+                    .buttonStyle(.textLink)
+                    .font(Theme.control)
+                    .fixedSize()
             }
 
             if waiting {
@@ -264,6 +248,8 @@ struct HandoffCard: View {
 struct ChainRow: View {
     @Environment(AppModel.self) private var model
     let handoffs: [ChatMessage]
+    let askerID: UUID
+    @State private var exchange: ChatMessage?
     let isStreaming: Bool
     /// Nil until the person opens or closes it; until then it follows the work.
     @State private var chosen: Bool?
@@ -308,7 +294,7 @@ struct ChainRow: View {
                     faces: teammates,
                     label: teammates.count == 1 ? teammates[0].name : "\(teammates.count) teammates",
                     time: cards.first?.message.createdAt,
-                    working: pending.isEmpty ? nil : "Waiting on \(pending.map(\.name).formatted(.list(type: .and)))",
+                    working: pending.isEmpty ? nil : "Waiting on \(pending.map(\.name).inWords)",
                     open: open
                 )
             }
@@ -323,7 +309,7 @@ struct ChainRow: View {
                                  label: group.to.count == 1 ? group.to[0].name : "\(group.to.count) teammates",
                                  time: group.at, isOpen: unfolded.contains(key)) { toggle(key) }
                         if unfolded.contains(key) {
-                            ThreadBubble(author: model.agent(model.selectedAgentID ?? UUID()), text: group.request, quote: nil)
+                            ThreadBubble(author: model.agent(askerID), text: group.request, quote: nil)
                                 .transition(.opacity.combined(with: .offset(y: -4)))
                         }
                     }
@@ -331,7 +317,7 @@ struct ChainRow: View {
                         if Self.needsPerson(card.handoff) || card.handoff.reply == nil {
                             // Still going, or waiting for the person: the full card, with its buttons.
                             HandoffCard(message: card.message, handoff: card.handoff,
-                                        isLive: isStreaming && card.handoff.reply == nil && !card.handoff.failed)
+                                        isLive: isStreaming && card.handoff.reply == nil && !card.handoff.failed, askerID: askerID)
                         } else if let reply = card.handoff.reply {
                             let key = "from:" + card.message.id.uuidString
                             let snippet = card.handoff.hold == .kept
@@ -344,6 +330,9 @@ struct ChainRow: View {
                             FoldLine(lead: "From", faces: [card.teammate], label: card.teammate.name,
                                      preview: snippet, time: card.message.createdAt, isOpen: unfolded.contains(key)) { toggle(key) }
                             if unfolded.contains(key) {
+                                Button("View exchange with \(card.teammate.name)") { exchange = card.message }
+                                    .buttonStyle(.textLink)
+                                    .font(Theme.control)
                                 ThreadBubble(author: card.teammate, text: reply,
                                              quote: card.handoff.hold == .kept ? "You kept this back." : nil)
                                     .transition(.opacity.combined(with: .offset(y: -4)))
@@ -357,6 +346,11 @@ struct ChainRow: View {
         .frame(maxWidth: .infinity)
         .animation(reduceMotion ? nil : Theme.settle, value: open)
         .animation(reduceMotion ? nil : Theme.settle, value: unfolded)
+        .sheet(item: $exchange) { card in
+            if let recipient = card.handoff?.teammateID {
+                HandoffExchange(cardID: card.id, senderID: askerID, recipientID: recipient)
+            }
+        }
     }
 
     private func toggle(_ key: String) {
@@ -407,7 +401,7 @@ private struct ThreadLine: View {
         .font(Theme.rowDetail)
         .padding(.horizontal, 10)
         .frame(height: 28)
-        .background(hovering ? Theme.hover : .clear, in: Capsule())
+        .background(Theme.hover.shown(when: hovering), in: Capsule())
         .contentShape(Capsule())
         .onHover { hovering = $0 }
         .animation(Theme.quick, value: hovering)
@@ -448,7 +442,7 @@ private struct FoldLine: View {
             .font(Theme.rowDetail)
             .padding(.horizontal, 10)
             .frame(height: 26)
-            .background(hovering ? Theme.hover : .clear, in: Capsule())
+            .background(Theme.hover.shown(when: hovering), in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.quiet)
@@ -465,31 +459,182 @@ private struct ThreadBubble: View {
     let quote: String?
 
     var body: some View {
+        let agents = model.agents
+        let style = MessageBubble.mentionStyle(agents)
         HStack(alignment: .bottom, spacing: 8) {
-            if let author { AgentAvatar(agent: author, size: 24) }
-            VStack(alignment: .leading, spacing: 3) {
+            if let author {
+                AgentAvatar(agent: author, size: 24)
+                    .padding(.bottom, 2)
+            }
+            VStack(alignment: .leading, spacing: 4) {
                 if let author {
                     Text(author.name)
                         .font(Theme.memberName)
                         .foregroundStyle(Theme.tint(author.tint))
-                        .padding(.leading, 4)
+                        .padding(.leading, 8)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(MessageBubble.markdown(text, mentioning: model.agents))
-                        .font(Theme.body)
-                        .foregroundStyle(Theme.text)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 6) {
+                    RichTextView(text: text, style: style) {
+                        MessageBubble.markdown($0, mentioning: agents)
+                    }
+                    .equatable()
+                    .font(Theme.Prose.body)
+                    .lineSpacing(Theme.Prose.line)
+                    .foregroundStyle(Theme.text)
+                    .textSelection(.enabled)
                     if let quote {
                         Text(quote).font(Theme.rowDetail).foregroundStyle(Theme.tertiary)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Theme.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(.horizontal, Theme.Prose.insetX)
+                .padding(.vertical, Theme.Prose.insetY)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: Theme.bubbleRadius, style: .continuous)
+                    shape.fill(Theme.Prose.surface)
+                        .overlay(shape.strokeBorder(Theme.Prose.border, lineWidth: 1))
+                }
             }
         }
         .frame(maxWidth: Theme.cardWidth, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Read the request and its answer without switching chats or exposing another turn.
+public struct HandoffExchange: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let cardID: UUID
+    let senderID: UUID
+    let recipientID: UUID
+
+    public init(cardID: UUID, senderID: UUID, recipientID: UUID) {
+        self.cardID = cardID
+        self.senderID = senderID
+        self.recipientID = recipientID
+    }
+
+    public var body: some View {
+        VStack(spacing: Theme.Conversation.inset) {
+            if let sender = model.agent(senderID), let recipient = model.agent(recipientID),
+               let card = model.exchangeCard(cardID, from: senderID, to: recipientID),
+               let handoff = card.handoff {
+                HStack(spacing: Theme.Conversation.inset) {
+                    participant(sender)
+                    Image(systemName: "arrow.left.arrow.right").foregroundStyle(Theme.secondary)
+                    participant(recipient)
+                }
+                .font(Theme.Header.title)
+                .padding(Theme.Conversation.inset)
+                .floatingCapsule()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Theme.Prose.block) {
+                        ThreadBubble(author: sender, text: handoff.request, quote: nil)
+                        if let reply = handoff.reply {
+                            ThreadBubble(author: recipient, text: reply, quote: holdLabel(handoff))
+                        } else {
+                            Text(handoff.failed ? "No reply received." : "Waiting for a reply…")
+                                .font(Theme.rowDetail).foregroundStyle(Theme.secondary)
+                        }
+                    }
+                    .padding(Theme.Conversation.inset)
+                }
+                if let change = handoff.routineHandoff {
+                    RoutineTransferSummary(change: change)
+                }
+            } else {
+                Spacer()
+                Text("This exchange is no longer available.").foregroundStyle(Theme.secondary)
+                Spacer()
+            }
+            HStack {
+                Label("Read-only exchange", systemImage: "lock")
+                    .font(Theme.rowDetail).foregroundStyle(Theme.secondary)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(Theme.Prose.block)
+        .frame(width: Theme.cardWidth + Theme.Prose.block * 2, height: Theme.previewHeight)
+        .sheetSurface()
+    }
+
+    private func participant(_ agent: Agent) -> some View {
+        Button {
+            dismiss()
+            model.selectedAgentID = agent.id
+        } label: {
+            HStack(spacing: Theme.Conversation.panelActionGap) {
+                AgentAvatar(agent: agent, size: Theme.Header.avatar)
+                Text(agent.name).lineLimit(1)
+            }
+        }
+        .buttonStyle(TextLinkStyle(color: Theme.text))
+        .help("Open \(agent.name)’s chat")
+    }
+
+    private func holdLabel(_ handoff: Handoff) -> String? {
+        switch handoff.hold {
+        case .waiting: "Waiting for your approval. The sender has not seen this reply."
+        case .kept: "You kept this reply back."
+        case .passed: "You approved this reply."
+        case nil: handoff.outcome?.kind == .done ? nil : handoff.outcome?.line
+        }
+    }
+}
+
+/// What happened to routines during a handoff, rendered as a quiet summary box.
+private struct RoutineTransferSummary: View {
+    private struct Entry: Identifiable {
+        let id: String
+        let icon: String
+        let verb: String
+        let text: String
+        let muted: Bool
+    }
+
+    let change: RoutineHandoff
+
+    private var entries: [Entry] {
+        if let problem = change.problem {
+            return [Entry(id: "problem", icon: "exclamationmark.circle", verb: "Schedules unchanged", text: problem, muted: true)]
+        }
+        let paused = change.paused.enumerated().map { idx, title in
+            Entry(id: "paused-\(idx)-\(title)", icon: "pause.circle", verb: "Paused", text: title, muted: true)
+        }
+        let scheduled = change.scheduled.enumerated().map { idx, title in
+            Entry(id: "scheduled-\(idx)-\(title)", icon: "clock", verb: "Scheduled", text: title, muted: false)
+        }
+        return paused + scheduled
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(change.problem == nil ? "Routines transferred" : "Routines")
+                .font(Theme.cardHeader)
+                .foregroundStyle(Theme.secondary)
+            ForEach(entries) { entry in
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: entry.icon)
+                        .font(Theme.Glyph.cardLine)
+                        .foregroundStyle(entry.muted ? Theme.tertiary : Theme.secondary)
+                    Text("\(entry.verb) · ")
+                        .font(Theme.Conversation.detail.weight(.medium))
+                        .foregroundStyle(entry.muted ? Theme.secondary : Theme.text)
+                        + Text(entry.text)
+                        .font(Theme.Conversation.detail)
+                        .foregroundStyle(Theme.secondary)
+                }
+            }
+        }
+        .padding(Theme.Conversation.inset)
+        .frame(maxWidth: Theme.cardWidth, alignment: .leading)
+        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Theme.hairline, lineWidth: Theme.Conversation.edge)
+        }
     }
 }

@@ -20,8 +20,14 @@ person can. It is chosen per teammate and shows in the chat. It exists because a
 nest: a harness that opens its own profile — SwiftPM's manifest sandbox is the usual case — dies
 inside Muster's, so a teammate in full access is the only reliable way to build or test such a
 project from Muster. Ask first and Auto keep the card and the profile. Muster's own sending, posting,
-connector writes, drafts, computer-use steps and vault fills still ask; a raw command in full access
-is the deliberate exception.
+drafts, computer-use steps and vault fills still ask; a raw command in full access is the deliberate
+exception, and so are its connectors.
+
+**Connectors in full access (2026-12-22).** The teammate's own connectors run without a card, reads
+and changes alike. They used to ask, which protected little: the same teammate could already run
+`gh` or `curl` with no card, so the person only got a prompt for every read. Two things still ask: a
+tool its server marks as destructive, and a connector lent for one message, which is not the
+teammate's. The calls stay in the chat as lines that open.
 
 **When Muster already runs inside a sandbox.** macOS does not nest seatbelt profiles. A process that
 is already sandboxed cannot apply another one, so every child that opens its own — SwiftPM's manifest

@@ -168,6 +168,10 @@ struct ConnectorToolsTests {
         #expect(ConnectorTools.needsApproval(isReadOnly: false, allowsReadOnly: true) == true)
         #expect(ConnectorTools.needsApproval(isReadOnly: false, allowsReadOnly: false) == true)
 
+        // Full access drops the card for reads and changes, never for a destructive tool.
+        #expect(!ConnectorTools.needsApproval(isReadOnly: false, isDestructive: false, allowsReadOnly: false, fullAccess: true))
+        #expect(ConnectorTools.needsApproval(isReadOnly: false, isDestructive: true, allowsReadOnly: true, fullAccess: true))
+
         // A destructive hint outranks read-only trust, and `readOnlyHint` alone cannot save it.
         #expect(ConnectorTools.needsApproval(isReadOnly: true, isDestructive: false, allowsReadOnly: true)
             == false)
@@ -276,8 +280,14 @@ struct ConnectorCatalogTests {
         #expect(developers.allSatisfy { $0.category == .developer })
         #expect(developers.map(\.id) == ["supabase", "sentry", "vercel", "cloudflare", "github", "playwright", "shopify", "context7"])
         #expect(ConnectorCatalog.templates(in: .communication).map(\.id) == ["intercom", "slack", "resend"])
-        #expect(ConnectorCatalog.templates(in: .design).map(\.id) == ["figma", "canva", "higgsfield", "webflow"])
-        #expect(ConnectorCatalog.search("video").map(\.id) == ["higgsfield"])
+        #expect(ConnectorCatalog.templates(in: .design).map(\.id) == ["figma", "canva", "higgsfield", "picsart", "fal", "webflow"])
+        #expect(ConnectorCatalog.search("video").map(\.id) == ["higgsfield", "picsart", "fal"])
+        let picsart = ConnectorCatalog.template(id: "picsart")
+        #expect(picsart?.signIn == true)
+        #expect(picsart?.transport == .http(url: URL(string: "https://api.picsart.com/gen-ai/mcp")!))
+        let fal = ConnectorCatalog.template(id: "fal")
+        #expect(fal?.signIn == true)
+        #expect(fal?.transport == .http(url: URL(string: "https://mcp.fal.ai/mcp")!))
         // n8n is the person's own instance: its address is theirs to set, its token a bearer header.
         #expect(ConnectorCatalog.search("datasets").map(\.id) == ["huggingface"])
         #expect(ConnectorCatalog.search("email").map(\.id).contains("resend"))
@@ -831,6 +841,35 @@ struct ConnectorHarnessTests {
         harness.model.resolveApproval(second.id, approve: true)
         await harness.model.waitForReply(harness.agentID)
         #expect(fake.callRecords.map(\.name) == ["create_issue", "delete_issue"])
+    }
+
+    @Test func fullAccessRunsConnectorsWithoutAskingExceptDestructiveTools() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let provider = ScriptedProvider([
+            [call("github__search_issues", #"{"query":"villa"}"#)],
+            [call("github__create_issue", #"{"title":"Leak"}"#)],
+            [call("github__delete_issue", #"{"number":12}"#)],
+            [.text("All done.")],
+        ])
+        let harness = try makeHarness(provider: provider, tools: [
+            MCPTool(name: "search_issues", summary: "Find issues", isReadOnly: true),
+            MCPTool(name: "create_issue", summary: "Open an issue"),
+            MCPTool(name: "delete_issue", summary: "Delete an issue", isReadOnly: false, isDestructive: true),
+        ])
+        var agent = try #require(harness.model.agent(harness.agentID))
+        agent.fullAccess = true
+        harness.model.updateAgent(agent)
+        harness.model.send("tidy up", to: harness.agentID)
+
+        // The read and the change went through on their own; only the destructive one waits.
+        await eventually { harness.model.isWaitingForApproval(harness.agentID) }
+        let fake = try #require(harness.clients.value.first)
+        #expect(fake.callRecords.map(\.name) == ["search_issues", "create_issue"])
+        let waiting = try #require(harness.model.messages(for: harness.agentID).last { $0.activity != nil })
+        #expect(waiting.activity?.subject == "delete_issue")
+        harness.model.resolveApproval(waiting.id, approve: false)
+        await harness.model.waitForReply(harness.agentID)
+        #expect(fake.callRecords.count == 2)
     }
 
     @Test func aMissingRequiredValueExposesNoToolsAndFailsReadably() async throws {

@@ -28,7 +28,8 @@ struct GridSection<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        // 8 here plus the 2 each tile keeps above itself.
+        VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(Theme.title)
                 .foregroundStyle(Theme.text)
@@ -37,7 +38,7 @@ struct GridSection<Content: View>: View {
                     GridItem(.flexible(), spacing: 16, alignment: .top),
                     GridItem(.flexible(), spacing: 16, alignment: .top),
                 ],
-                alignment: .leading, spacing: 4
+                alignment: .leading, spacing: 0
             ) {
                 content
             }
@@ -87,12 +88,16 @@ struct Tile<Icon: View, Detail: View, Trailing: View>: View {
         .padding(.trailing, 4)
         .frame(height: 56)
         .background(
-            hovering && interactive ? Theme.hover : .clear,
+            Theme.tileHover.shown(when: hovering && interactive),
             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
         )
+        // The gap between rows belongs to the tiles: with a dead strip there, the highlight and
+        // the pointing hand blinked off at every row the pointer crossed.
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
         .onHover { hovering = interactive && $0 }
-        .animation(Theme.quick, value: hovering)
+        // On at once, off with a short fade, so there is always a lit row under a moving pointer.
+        .animation(hovering ? nil : Theme.quick, value: hovering)
     }
 }
 

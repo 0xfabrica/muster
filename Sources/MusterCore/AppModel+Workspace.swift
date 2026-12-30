@@ -150,12 +150,17 @@ extension AppModel {
                 } else {
                     result = await CommandRunner.runFenced(subject, in: space.root, timeout: seconds)
                 }
-                output = result.summary
-                // The exit marker is for the model; the card shows what the command printed.
-                shown = result.timedOut
-                    ? Retention.headTail(result.output, limit: 2_000) + "\n(stopped after \(CommandResult.seconds(seconds)))"
-                    : Retention.headTail(result.output, limit: 2_000)
-            case .remember, .forget, .schedule, .unschedule, .connector, .skill, .macApp, .google, .openApps, .lookAt, .operate, .handOver, .loginRequest, .fillLogin, .fillCard, .fillAddress, .backup, .roomPost:
+                let code = result.timedOut || result.stopped ? nil : result.exitCode
+                var preview = Retention.headTail(result.output, limit: 2_000)
+                if result.timedOut { preview += "\n(stopped after \(CommandResult.seconds(seconds)))" }
+                else if result.stopped { preview += "\n(stopped)" }
+                updateMessage(card.id, in: agent.id) {
+                    $0.activity?.status = code == 0 ? .done : .failed
+                    $0.activity?.commandExitCode = code
+                    $0.activity?.output = preview
+                }
+                return result.summary
+            case .remember, .forget, .schedule, .unschedule, .connector, .skill, .macApp, .google, .openApps, .lookAt, .operate, .handOver, .loginRequest, .fillLogin, .fillCard, .fillAddress, .backup, .roomPost, .picture:
                 output = "That is not a workspace tool."
             case .web:
                 guard let url = URL(string: subject), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {

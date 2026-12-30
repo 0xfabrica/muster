@@ -353,8 +353,11 @@ struct HarnessBudgetTests {
 
     /// A model that calls one tool every step, with arguments that differ so the repeat guard stays quiet.
     func scriptedRounds(_ count: Int) -> ScriptedProvider {
+        // Vary the path by letter, not only by digits: same-shaped calls now trip the loop guard
+        // (ADR 0063) before the budget tests can reach their cap.
+        let letters = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
         let rounds: [[StreamEvent]] = (0..<count).map { index in
-            [call("list_files", #"{"path":"f\#(index)"}"#, id: "call_\(index)")]
+            [call("list_files", #"{"path":"f\#(letters[index])"}"#, id: "call_\(index)")]
         }
         return ScriptedProvider(rounds)
     }

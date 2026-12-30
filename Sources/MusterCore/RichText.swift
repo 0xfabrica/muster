@@ -14,6 +14,11 @@ public enum RichBlock: Equatable, Sendable {
         }
     }
 
+    public enum MediaKind: Equatable, Sendable {
+        case image
+        case video
+    }
+
     case paragraph(String)
     case heading(level: Int, text: String)
     case bullets([String])
@@ -22,12 +27,15 @@ public enum RichBlock: Equatable, Sendable {
     case quote(String)
     case code(language: String?, text: String)
     case table(header: [String], rows: [[String]])
+    case media(kind: MediaKind, alt: String, url: String)
     case rule
 
     public static func parse(_ text: String) -> [RichBlock] {
+        guard !text.isEmpty else { return [] }
         var blocks: [RichBlock] = []
         var paragraph: [String] = []
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let normalized = text.contains("\r") ? text.replacingOccurrences(of: "\r\n", with: "\n") : text
+        let lines = normalized.components(separatedBy: "\n")
         var index = 0
 
         func flush() {
@@ -81,15 +89,19 @@ public enum RichBlock: Equatable, Sendable {
             if Self.taskItem(trimmed) != nil {
                 flush()
                 var items: [TaskItem] = []
-                while index < lines.count, let item = Self.taskItem(lines[index].trimmingCharacters(in: .whitespaces)) {
+                while index < lines.count {
+                    let current = lines[index].trimmingCharacters(in: .whitespaces)
+                    guard let item = Self.taskItem(current) else { break }
                     items.append(item)
                     index += 1
-                    while index < lines.count, lines[index].hasPrefix("  "),
-                          Self.taskItem(lines[index].trimmingCharacters(in: .whitespaces)) == nil,
-                          Self.bullet(lines[index].trimmingCharacters(in: .whitespaces)) == nil,
-                          Self.numbered(lines[index].trimmingCharacters(in: .whitespaces)) == nil,
-                          !lines[index].trimmingCharacters(in: .whitespaces).isEmpty {
-                        items[items.count - 1].text += " " + lines[index].trimmingCharacters(in: .whitespaces)
+                    while index < lines.count, lines[index].hasPrefix("  ") {
+                        let cont = lines[index].trimmingCharacters(in: .whitespaces)
+                        guard !cont.isEmpty,
+                              Self.taskItem(cont) == nil,
+                              Self.bullet(cont) == nil,
+                              Self.numbered(cont) == nil
+                        else { break }
+                        items[items.count - 1].text += " " + cont
                         index += 1
                     }
                 }
@@ -100,18 +112,20 @@ public enum RichBlock: Equatable, Sendable {
             if Self.bullet(trimmed) != nil {
                 flush()
                 var items: [String] = []
-                while index < lines.count,
-                      Self.taskItem(lines[index].trimmingCharacters(in: .whitespaces)) == nil,
-                      let item = Self.bullet(lines[index].trimmingCharacters(in: .whitespaces)) {
+                while index < lines.count {
+                    let current = lines[index].trimmingCharacters(in: .whitespaces)
+                    guard Self.taskItem(current) == nil, let item = Self.bullet(current) else { break }
                     items.append(item)
                     index += 1
                     // A wrapped line that is indented belongs to the item above it.
-                    while index < lines.count, lines[index].hasPrefix("  "),
-                          Self.taskItem(lines[index].trimmingCharacters(in: .whitespaces)) == nil,
-                          Self.bullet(lines[index].trimmingCharacters(in: .whitespaces)) == nil,
-                          Self.numbered(lines[index].trimmingCharacters(in: .whitespaces)) == nil,
-                          !lines[index].trimmingCharacters(in: .whitespaces).isEmpty {
-                        items[items.count - 1] += " " + lines[index].trimmingCharacters(in: .whitespaces)
+                    while index < lines.count, lines[index].hasPrefix("  ") {
+                        let cont = lines[index].trimmingCharacters(in: .whitespaces)
+                        guard !cont.isEmpty,
+                              Self.taskItem(cont) == nil,
+                              Self.bullet(cont) == nil,
+                              Self.numbered(cont) == nil
+                        else { break }
+                        items[items.count - 1] += " " + cont
                         index += 1
                     }
                 }
@@ -122,14 +136,18 @@ public enum RichBlock: Equatable, Sendable {
             if let first = Self.numbered(trimmed) {
                 flush()
                 var items: [String] = []
-                while index < lines.count, let item = Self.numbered(lines[index].trimmingCharacters(in: .whitespaces)) {
+                while index < lines.count {
+                    let current = lines[index].trimmingCharacters(in: .whitespaces)
+                    guard let item = Self.numbered(current) else { break }
                     items.append(item.text)
                     index += 1
-                    while index < lines.count, lines[index].hasPrefix("  "),
-                          Self.numbered(lines[index].trimmingCharacters(in: .whitespaces)) == nil,
-                          Self.bullet(lines[index].trimmingCharacters(in: .whitespaces)) == nil,
-                          !lines[index].trimmingCharacters(in: .whitespaces).isEmpty {
-                        items[items.count - 1] += " " + lines[index].trimmingCharacters(in: .whitespaces)
+                    while index < lines.count, lines[index].hasPrefix("  ") {
+                        let cont = lines[index].trimmingCharacters(in: .whitespaces)
+                        guard !cont.isEmpty,
+                              Self.numbered(cont) == nil,
+                              Self.bullet(cont) == nil
+                        else { break }
+                        items[items.count - 1] += " " + cont
                         index += 1
                     }
                 }
@@ -140,8 +158,10 @@ public enum RichBlock: Equatable, Sendable {
             if trimmed.hasPrefix(">") {
                 flush()
                 var quoted: [String] = []
-                while index < lines.count, lines[index].trimmingCharacters(in: .whitespaces).hasPrefix(">") {
-                    quoted.append(String(lines[index].trimmingCharacters(in: .whitespaces).dropFirst()).trimmingCharacters(in: .whitespaces))
+                while index < lines.count {
+                    let current = lines[index].trimmingCharacters(in: .whitespaces)
+                    guard current.hasPrefix(">") else { break }
+                    quoted.append(String(current.dropFirst()).trimmingCharacters(in: .whitespaces))
                     index += 1
                 }
                 blocks.append(.quote(quoted.joined(separator: "\n")))
@@ -163,6 +183,13 @@ public enum RichBlock: Equatable, Sendable {
                     index += 1
                 }
                 blocks.append(.table(header: header, rows: rows))
+                continue
+            }
+
+            if let media = Self.mediaBlock(trimmed) {
+                flush()
+                blocks.append(media)
+                index += 1
                 continue
             }
 
@@ -211,6 +238,117 @@ public enum RichBlock: Equatable, Sendable {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         return trimmed.contains("|") && trimmed.contains("-")
             && trimmed.allSatisfy { "|-: ".contains($0) }
+    }
+
+    private static let videoExtensions: Set<String> = ["mp4", "mov", "webm", "m4v"]
+    private static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "gif", "webp", "heic", "avif", "tiff", "svg"]
+
+    /// Parses a standalone media line: `![alt](url)`, a workspace path in place of the url, `[label](https://…/clip.mp4)`, or a bare
+    /// direct video URL on its own line.
+    private static func mediaBlock(_ line: String) -> RichBlock? {
+        // 1. Markdown image: ![alt](url)
+        if line.hasPrefix("!["),
+           let mid = line.range(of: "]("),
+           line.hasSuffix(")") {
+            let alt = String(line[line.index(line.startIndex, offsetBy: 2)..<mid.lowerBound])
+                .trimmingCharacters(in: .whitespaces)
+            let rawURL = String(line[mid.upperBound..<line.index(before: line.endIndex)])
+                .trimmingCharacters(in: .whitespaces)
+            if let path = workspacePath(rawURL) {
+                let name = (path as NSString).lastPathComponent
+                let video = videoExtensions.contains((path as NSString).pathExtension.lowercased())
+                return .media(kind: video ? .video : .image, alt: alt.isEmpty ? name : alt, url: path)
+            }
+            guard let url = validMediaURL(rawURL) else { return nil }
+            let kind: MediaKind = isVideoURL(url) ? .video : .image
+            let caption = alt.isEmpty ? url.lastPathComponent : alt
+            return .media(kind: kind, alt: caption, url: rawURL)
+        }
+        // 2. Markdown link pointing directly to a video file: [Title](https://.../out.mp4)
+        if line.hasPrefix("["),
+           let mid = line.range(of: "]("),
+           line.hasSuffix(")") {
+            let label = String(line[line.index(after: line.startIndex)..<mid.lowerBound])
+                .trimmingCharacters(in: .whitespaces)
+            let rawURL = String(line[mid.upperBound..<line.index(before: line.endIndex)])
+                .trimmingCharacters(in: .whitespaces)
+            guard let url = validMediaURL(rawURL), isVideoURL(url) else { return nil }
+            let caption = label.isEmpty ? url.lastPathComponent : label
+            return .media(kind: .video, alt: caption, url: rawURL)
+        }
+        // 3. Bare direct video URL on its own line.
+        if !line.contains(" "), let url = validMediaURL(line), isVideoURL(url) {
+            return .media(kind: .video, alt: url.lastPathComponent, url: line)
+        }
+        return nil
+    }
+
+    /// A picture or video named by its path, like `media/hero.png`. Whether it is there, and inside
+    /// the teammate's folder, is for the view to check.
+    private static func workspacePath(_ raw: String) -> String? {
+        let path = raw.removingPercentEncoding ?? raw
+        let ext = (path as NSString).pathExtension.lowercased()
+        guard !path.contains(":"), !path.hasPrefix("//"), !path.hasPrefix("~"),
+              videoExtensions.contains(ext) || imageExtensions.contains(ext) else { return nil }
+        return path
+    }
+
+    private static func validMediaURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              url.user == nil, url.password == nil else { return nil }
+        if scheme == "file" {
+            guard url.host?.isEmpty != false, url.path.hasPrefix("/"),
+                  isVideoURL(url) || imageExtensions.contains(url.pathExtension.lowercased())
+            else { return nil }
+        } else {
+            guard scheme == "https" || scheme == "http", url.host?.isEmpty == false else { return nil }
+        }
+        return url
+    }
+
+    private static func isVideoURL(_ url: URL) -> Bool {
+        videoExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    /// Counts lines in O(n) without splitting into a temporary array.
+    public static func lineCount(of text: String) -> Int {
+        var count = 1
+        for byte in text.utf8 where byte == 0x0A { count += 1 }
+        return count
+    }
+
+    /// Returns the first `limit` lines of `text` without allocating an array of all lines.
+    public static func firstLines(of text: String, limit: Int) -> String {
+        guard limit > 0 else { return "" }
+        var seen = 0
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            if text[idx] == "\n" {
+                seen += 1
+                if seen == limit { return String(text[..<idx]) }
+            }
+            idx = text.index(after: idx)
+        }
+        return text
+    }
+
+    /// Counts added and removed lines in a unified diff in a single pass with zero array allocation.
+    public static func diffStats(in code: String) -> (added: Int, removed: Int) {
+        var added = 0
+        var removed = 0
+        var start = code.startIndex
+        while start < code.endIndex {
+            let end = code[start...].firstIndex(of: "\n") ?? code.endIndex
+            let line = code[start..<end]
+            if line.hasPrefix("+") && !line.hasPrefix("+++") {
+                added += 1
+            } else if line.hasPrefix("-") && !line.hasPrefix("---") {
+                removed += 1
+            }
+            start = end < code.endIndex ? code.index(after: end) : end
+        }
+        return (added, removed)
     }
 
     private static func cells(_ line: String) -> [String] {

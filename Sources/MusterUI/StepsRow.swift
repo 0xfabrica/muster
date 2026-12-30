@@ -17,6 +17,7 @@ struct StepsRow: View {
     let isLive: Bool
     /// Since when the model has been thinking about its next step, while it is.
     var thinkingSince: Date?
+    @Environment(\.stepsOpen) private var startsOpen
     @State private var open = false
     @State private var hovering = false
     /// A long run opens on its latest steps; the rest wait for a click.
@@ -26,7 +27,7 @@ struct StepsRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let opensWith = 20
-    private static let lineHeight: CGFloat = 30
+    private var lineHeight: CGFloat { steps.first?.activity?.desktopHistoryApp == nil ? 30 : Theme.Render.historyHeight }
 
     /// Where the open fold sits in the view: how far to pin its line, and whether it has gone
     /// past the top. Closed, it reports nothing, so scrolling costs it nothing.
@@ -35,6 +36,7 @@ struct StepsRow: View {
         var passed = false
     }
 
+    private var desktop: Bool { steps.first?.activity?.desktopHistoryApp != nil }
     private var activities: [Activity] { steps.compactMap(\.activity) }
 
     /// What the line says it is doing now: the command itself while one runs, the step otherwise.
@@ -52,7 +54,7 @@ struct StepsRow: View {
             line { open.toggle() }
 
             if open {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: desktop ? 6 : 2) {
                     let hidden = showsAll ? 0 : max(0, steps.count - Self.opensWith)
                     if hidden > 0 {
                         Button("Show \(hidden) earlier") { showsAll = true }
@@ -67,7 +69,12 @@ struct StepsRow: View {
                         }
                     }
                 }
-                .padding(.leading, 4)
+                // Under the line's words, with a rule down from its check: they belong to it.
+                .padding(.leading, desktop ? Theme.Render.historyIcon : 24)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(Theme.hairlineStrong).frame(width: 1)
+                        .padding(.leading, desktop ? Theme.Render.inset : 11.5)
+                }
                 .padding(.bottom, 6)
                 .padding(.top, 4)
                 .transition(.opacity)
@@ -87,7 +94,7 @@ struct StepsRow: View {
                     .accessibilityHidden(true)
             }
         }
-        .onGeometryChange(for: Place.self) { [open, lineHeight = Self.lineHeight] proxy in
+        .onGeometryChange(for: Place.self) { [open, lineHeight = lineHeight] proxy in
             guard open else { return Place() }
             let frame = proxy.frame(in: .scrollView)
             return Place(
@@ -98,16 +105,35 @@ struct StepsRow: View {
             pin = place.pin
             if place.passed { fold() }
         }
-        .onHover { hovering = $0 }
+        .task {
+            // Once the conversation has settled, as when a person opens it.
+            guard startsOpen else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            open = true
+        }
         .animation(reduceMotion ? nil : Theme.settle, value: open)
-        .animation(Theme.quick, value: hovering)
         .animation(Theme.quick, value: isLive)
     }
 
     /// The fold's one line: in its place it opens and closes; pinned, it closes.
+    @ViewBuilder
     private func line(_ action: @escaping () -> Void) -> some View {
+        if let app = steps.first?.activity?.desktopHistoryApp {
+            let reads = steps.filter { $0.activity?.kind == .lookAt }.count
+            let actions = steps.count - reads
+            let counts = [
+                reads == 0 ? nil : reads == 1 ? "1 read" : "\(reads) reads",
+                actions == 0 ? nil : actions == 1 ? "1 action" : "\(actions) actions",
+            ].compactMap { $0 }.joined(separator: " · ")
+            DesktopHistoryRow(title: app, icon: "macwindow", detail: counts, grouped: true, open: open, toggle: action)
+        } else {
+            standardLine(action)
+        }
+    }
+
+    private func standardLine(_ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 ZStack {
                     if isLive {
                         ProgressView().controlSize(.mini)
@@ -117,7 +143,7 @@ struct StepsRow: View {
                             .foregroundStyle(Theme.tertiary)
                     }
                 }
-                .frame(width: 16, height: 16)
+                .frame(width: Theme.Render.stepIcon, height: 16)
                 Text(Activity.summary(of: activities))
                     .font(Theme.stepSummary)
                     .foregroundStyle(hovering ? Theme.text : Theme.secondary)
@@ -130,18 +156,26 @@ struct StepsRow: View {
                         .font(Theme.meta)
                         .foregroundStyle(Theme.tertiary)
                 }
+                // Failed, then fixed by a retry: worth a word, not a red block.
+                let retried = activities.count { $0.status == .failed }
+                if retried > 0 {
+                    Text("\(retried) retried").font(Theme.meta).foregroundStyle(Theme.tertiary)
+                }
                 Image(systemName: "chevron.right")
                     .font(Theme.Glyph.rowChevron)
                     .foregroundStyle(Theme.tertiary)
                     .rotationEffect(.degrees(open ? 90 : 0))
                 now
             }
-            .padding(.horizontal, 8)
-            .frame(height: Self.lineHeight)
-            .background(hovering ? Theme.hover : .clear, in: Capsule())
+            .padding(.leading, Theme.Render.stepInset)
+            .padding(.trailing, 8)
+            .frame(height: lineHeight)
+            .background(Theme.hover.shown(when: hovering), in: Capsule())
             .contentShape(Rectangle())
         }
         .buttonStyle(.quiet)
+        .onHover { hovering = $0 }
+        .animation(Theme.quick, value: hovering)
         .accessibilityLabel("\(Activity.summary(of: activities)), \(steps.count) activities")
         .accessibilityHint(open ? "Hides them" : "Shows each one")
     }

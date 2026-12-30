@@ -61,6 +61,9 @@ public enum CrewSource {
     /// Agents are found in the folder itself, or where coding tools keep them inside a project.
     static let agentFolders = ["", ".claude/agents", "agents", ".agents"]
 
+    /// The files `read` opens; `json` is either of Muster's own under a plain name.
+    public static let readableExtensions = [CrewFile.fileExtension, TeammateFile.fileExtension, "md", "json"]
+
     public static func read(_ url: URL) throws -> (teammates: [TeammateFile], rooms: [CrewFile.RoomCopy], source: String) {
         var isFolder: ObjCBool = false
         FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder)
@@ -82,6 +85,8 @@ public enum CrewSource {
             let noun = found.count == 1 ? "1 agent file" : "\(found.count) agent files"
             return (found, [], "\(noun) in \(url.lastPathComponent)")
         }
+        // Anything can be dropped on the sheet: a film is turned away by its name, not read.
+        guard readableExtensions.contains(url.pathExtension.lowercased()) else { throw Problem.nothingFound }
         let data = try Data(contentsOf: url)
         switch url.pathExtension.lowercased() {
         case "md":

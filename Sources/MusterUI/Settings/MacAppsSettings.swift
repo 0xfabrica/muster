@@ -38,6 +38,9 @@ struct MacAppsSettings: View {
 
                 ComputerUseRow()
                     .settingsCard()
+
+                LiveAndDriveSettingsCard()
+                    .settingsCard()
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -58,15 +61,22 @@ struct MacAppsSettings: View {
     }
 }
 
-/// Other apps, read through their accessibility tree. Needs a tool the person installs and the
-/// Accessibility permission; the line under the name says which is missing.
+/// Other apps, read through macOS Accessibility natively and optionally operated via the legacy
+/// `agent-desktop` CLI. Reports Accessibility permission and optional CLI installation separately
+/// so native reads work without installing the CLI (Phase 1, ADR 0058).
 private struct ComputerUseRow: View {
     @Environment(AppModel.self) private var model
     @State private var isOn = false
-    @State private var installed = false
-    @State private var trusted = false
+    @State private var status = DesktopBackendStatus(
+        accessibilityGranted: false,
+        nativeAvailability: .unavailable(reason: ""),
+        legacyCLIInstalled: false,
+        legacyAvailability: .unavailable(reason: "")
+    )
     @State private var installing = false
     @State private var installProblem: String?
+
+    private var readyToRead: Bool { isOn && status.canReadAnyBackend }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -77,52 +87,72 @@ private struct ComputerUseRow: View {
                 .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .padding(.top, 1)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text("Other apps")
                     .font(Theme.settingTitle)
                     .foregroundStyle(Theme.text)
-                Text("A teammate can read an open app after you allow it, and click or type only when you press Run.")
+                Text("A teammate can read an open app after you allow it, and act there only when you press Run.")
                     .font(Theme.rowDetail)
                     .foregroundStyle(Theme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(isOn && installed && trusted ? Theme.tint(.sage) : Theme.hairlineStrong)
-                        .frame(width: 6, height: 6)
-                    Text(line)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .textSelection(.enabled)
-                    if isOn, !installed {
-                        if installing {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Button("Install") { install() }
-                                .buttonStyle(.textLink)
-                                .help("Downloads agent-desktop \(DesktopInstaller.version) (Vercel Labs, Apache-2.0) from npm, checks its fingerprint, and keeps it in Muster's folder. No Terminal needed.")
-                        }
-                        Button {
-                            NSWorkspace.shared.open(DesktopInstaller.repository)
-                        } label: {
-                            HStack(spacing: 2) {
-                                Text("Source on GitHub")
-                                Image(systemName: "arrow.up.forward").font(Theme.Glyph.linkArrow)
+
+                if isOn {
+                    // Line 1: macOS Accessibility permission (sufficient for native reads without CLI).
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(readyToRead ? Theme.tint(.sage) : Theme.hairlineStrong)
+                            .frame(width: 6, height: 6)
+                        Text(accessibilityLine)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .textSelection(.enabled)
+                        if isOn, !status.accessibilityGranted {
+                            Button("Open Settings") {
+                                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
                             }
+                            .buttonStyle(.textLink)
                         }
-                        .buttonStyle(TextLinkStyle(color: Theme.secondary))
-                        .help("github.com/vercel-labs/agent-desktop: the code Muster downloads, open to read.")
                     }
-                    if isOn, installed, !trusted {
-                        Button("Open Settings") {
-                            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-                        }
-                        .buttonStyle(.textLink)
-                    }
+                    .font(Theme.rowDetail)
+                    .foregroundStyle(Theme.secondary)
+                    .frame(height: 18, alignment: .leading)
                 }
-                .font(Theme.rowDetail)
-                .foregroundStyle(Theme.secondary)
-                .frame(height: 18, alignment: .leading)
+
+                // Line 2: Legacy CLI installation status, reported independently from Accessibility.
+                if isOn {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(status.legacyCLIInstalled ? Theme.tint(.sage) : Theme.hairlineStrong)
+                            .frame(width: 6, height: 6)
+                        Text(cliLine)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .textSelection(.enabled)
+                        if !status.legacyCLIInstalled {
+                            if installing {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Button("Install") { install() }
+                                    .buttonStyle(.textLink)
+                                    .help("Downloads agent-desktop \(DesktopInstaller.version) (Vercel Labs, Apache-2.0) from npm, checks its fingerprint, and keeps it in Muster's folder. No Terminal needed.")
+                            }
+                            Button {
+                                NSWorkspace.shared.open(DesktopInstaller.repository)
+                            } label: {
+                                HStack(spacing: 2) {
+                                    Text("Source on GitHub")
+                                    Image(systemName: "arrow.up.forward").font(Theme.Glyph.linkArrow)
+                                }
+                            }
+                            .buttonStyle(TextLinkStyle(color: Theme.secondary))
+                            .help("github.com/vercel-labs/agent-desktop: the code Muster downloads, open to read.")
+                        }
+                    }
+                    .font(Theme.rowDetail)
+                    .foregroundStyle(Theme.secondary)
+                    .frame(height: 18, alignment: .leading)
+                }
             }
 
             Spacer(minLength: 8)
@@ -148,12 +178,16 @@ private struct ComputerUseRow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
     }
 
-    private var line: String {
-        if !isOn { return "Off" }
-        if let installProblem, !installed { return installProblem }
-        if !installed { return installing ? "Downloading agent-desktop…" : "Needs agent-desktop, open source by Vercel Labs." }
-        if !trusted { return "Allow Muster under Accessibility." }
-        return "On for the crew"
+    private var accessibilityLine: String {
+        if !status.accessibilityGranted { return "Accessibility: allow Muster in System Settings." }
+        if status.canReadNatively { return "Accessibility: ready (native reads need no CLI)" }
+        return "Accessibility: allowed"
+    }
+
+    private var cliLine: String {
+        if let installProblem, !status.legacyCLIInstalled { return installProblem }
+        if status.legacyCLIInstalled { return "Legacy CLI (agent-desktop): installed" }
+        return installing ? "Downloading agent-desktop…" : "Legacy CLI (optional): agent-desktop not installed"
     }
 
     private func install() {
@@ -171,8 +205,162 @@ private struct ComputerUseRow: View {
     }
 
     private func refresh() {
-        installed = model.desktop.toolURL() != nil
-        trusted = model.desktop.isTrusted()
+        status = model.desktopStatus
+    }
+}
+
+/// Live voice, Drive cursor ergonomics, screen edge glow, and macOS privacy readiness checklist.
+private struct LiveAndDriveSettingsCard: View {
+    @AppStorage(DrivePreferences.cursorSpeedKey) private var cursorSpeedRaw = DriveCursorSpeed.normal.rawValue
+    @AppStorage(DrivePreferences.showScreenGlowKey) private var showScreenGlow = true
+    @State private var readiness = LiveReadinessReport.probeCurrent()
+
+    private var cursorSpeed: Binding<DriveCursorSpeed> {
+        Binding(
+            get: { DriveCursorSpeed(rawValue: cursorSpeedRaw) ?? .normal },
+            set: { cursorSpeedRaw = $0.rawValue }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "waveform.badge.mic")
+                    .font(Theme.Glyph.macApp)
+                    .foregroundStyle(Theme.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Live & Drive")
+                        .font(Theme.settingTitle)
+                        .foregroundStyle(Theme.text)
+                    Text("Hands-free voice and screen control. Double-tap Esc or press ⌘⇧. anywhere to stop immediately.")
+                        .font(Theme.rowDetail)
+                        .foregroundStyle(Theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 16)
+
+            // Ergonomic Drive settings (non-sensitive; Drive permissions still require per-session opt-in).
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Pointer speed")
+                        .font(Theme.rowTitle)
+                        .foregroundStyle(Theme.text)
+                    Text("How smoothly Drive moves the cursor between clicks.")
+                        .font(Theme.rowDetail)
+                        .foregroundStyle(Theme.secondary)
+                }
+                Spacer(minLength: 8)
+                Picker("Pointer speed", selection: cursorSpeed) {
+                    ForEach(DriveCursorSpeed.allCases) { speed in
+                        Text(speed.title).tag(speed)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 196)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 16)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Screen edge glow while driving")
+                        .font(Theme.rowTitle)
+                        .foregroundStyle(Theme.text)
+                    Text("Shows a subtle border around the active display while a teammate moves the cursor or types.")
+                        .font(Theme.rowDetail)
+                        .foregroundStyle(Theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Toggle("", isOn: $showScreenGlow)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+                    .accessibilityLabel("Show screen edge glow while driving")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, 16)
+
+            // Live macOS permissions checklist.
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Permissions for Muster")
+                    .font(Theme.rowDetail.weight(.medium))
+                    .foregroundStyle(Theme.secondary)
+                permissionRow(
+                    title: "Accessibility",
+                    detail: "Read windows and drive pointer/keyboard",
+                    granted: readiness.accessibilityTrusted,
+                    pane: "Privacy_Accessibility"
+                )
+                permissionRow(
+                    title: "Screen Recording",
+                    detail: "Live screen frames in Full Live",
+                    granted: readiness.screenRecordingGranted,
+                    pane: "Privacy_ScreenCapture"
+                )
+                permissionRow(
+                    title: "Microphone",
+                    detail: "Voice control and Live listening",
+                    granted: readiness.microphoneAuthorized,
+                    pane: "Privacy_Microphone"
+                )
+                permissionRow(
+                    title: "Speech Recognition",
+                    detail: "On-device speech commands",
+                    granted: readiness.speechAuthorized,
+                    pane: "Privacy_SpeechRecognition"
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .onAppear { readiness = LiveReadinessReport.probeCurrent() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            readiness = LiveReadinessReport.probeCurrent()
+        }
+    }
+
+    private func permissionRow(title: String, detail: String, granted: Bool, pane: String) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(granted ? Theme.tint(.sage) : Theme.hairlineStrong)
+                .frame(width: 7, height: 7)
+            Text(title)
+                .font(Theme.smallDetail.weight(.medium))
+                .foregroundStyle(Theme.text)
+            Text("· \(detail)")
+                .font(Theme.smallDetail)
+                .foregroundStyle(Theme.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            if granted {
+                Text("Allowed")
+                    .font(Theme.meta)
+                    .foregroundStyle(Theme.tint(.sage))
+            } else {
+                Button("Open Settings") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonStyle(.textLink)
+                .font(Theme.smallDetail)
+            }
+        }
     }
 }
 
@@ -215,10 +403,6 @@ private struct MacAppRow: View {
                 Text(app.name)
                     .font(Theme.settingTitle)
                     .foregroundStyle(Theme.text)
-                Text(app.summary)
-                    .font(Theme.rowDetail)
-                    .foregroundStyle(Theme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 status
             }
 
@@ -235,30 +419,24 @@ private struct MacAppRow: View {
         .padding(.vertical, 12)
     }
 
-    /// Always one line, so asking macOS does not shove the rows apart.
+    /// What the app is for. While macOS is asked, or when it said no, that instead, on the same
+    /// line, so nothing moves. On and off are the switch's to say.
     private var status: some View {
         HStack(spacing: 6) {
-            if pending {
-                ProgressView().controlSize(.mini)
-            } else {
-                Circle()
-                    .fill(allowed ? Theme.tint(.sage) : Theme.hairlineStrong)
-                    .frame(width: 6, height: 6)
-            }
+            if pending { ProgressView().controlSize(.mini) }
             Text(line)
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
         .font(Theme.rowDetail)
-        .foregroundStyle(Theme.secondary)
+        .foregroundStyle(denied && !allowed ? Theme.tint(.amber) : Theme.secondary)
         .frame(height: 18, alignment: .leading)
         .help(denied && !allowed ? "Allow Muster in System Settings ▸ Privacy & Security ▸ \(app.name)." : "")
     }
 
     private var line: String {
         if pending { return "Asking macOS…" }
-        if allowed { return "On for the crew" }
-        if denied { return "Not allowed. Turn it on in System Settings ▸ Privacy & Security." }
-        return "Off"
+        if denied, !allowed { return "Not allowed. Turn it on in System Settings ▸ Privacy & Security." }
+        return app.summary
     }
 }

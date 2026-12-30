@@ -88,8 +88,6 @@ public struct AnswerTimelineSheet: View {
                     .foregroundStyle(Theme.secondary)
             }
             Spacer()
-            ChromeButton(symbol: "xmark", help: "Close") { dismiss() }
-                .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 22)
         .padding(.top, 20)

@@ -12,6 +12,8 @@ struct Composer: View, Equatable {
     @Binding var text: String
     let place: ComposerPlace
     let isStreaming: Bool
+    /// In a 1-on-1 chat, ties the voice and send buttons to the teammate's color.
+    var accentTint: Tint? = nil
     /// Whether a message may be sent while an answer is running (chats yes, rooms no).
     var queuesWhileBusy = true
     /// Sends with the chips and the picks still in the text.
@@ -21,19 +23,56 @@ struct Composer: View, Equatable {
     var onSlashCommand: ((SlashCommand) -> Void)? = nil
 
     /// Picked from the @ or / menu: they live in the text.
-    @State private var picked: [Suggestion] = []
+    private var picked: [Suggestion] {
+        get { model[composer: place].picked }
+        nonmutating set { model[composer: place].picked = newValue }
+    }
     /// Added with +: they live as chips above the text.
-    @State private var chips: [Suggestion] = []
+    private var chips: [Suggestion] {
+        get { model[composer: place].chips }
+        nonmutating set { model[composer: place].chips = newValue }
+    }
+    @State private var preview: PreviewedFile?
+    private var failedFiles: [String] {
+        get { model[composer: place].failedFiles }
+        nonmutating set { model[composer: place].failedFiles = newValue }
+    }
     @State private var highlighted = 0
     /// The text when the person pressed Esc; the menu stays closed until it changes.
     @State private var dismissedAt: String?
-    @State private var menuHeight: CGFloat = 0
     @State private var textHeight: CGFloat = ComposerTextView.minHeight
     @State private var focusToken = 0
     @State private var showsPlus = false
+    @State private var startSection: ComposerSection?
     /// Stepping through previous prompts with ↑ / ↓ when the field is empty.
     @State private var historyIndex: Int?
     @State private var draftBeforeHistory = ""
+
+    init(
+        placeholder: String,
+        text: Binding<String>,
+        place: ComposerPlace,
+        isStreaming: Bool,
+        accentTint: Tint? = nil,
+        queuesWhileBusy: Bool = true,
+        initialPlus: Bool = false,
+        initialPlusSection: ComposerSection? = nil,
+        onSend: @escaping ([Reference]) -> Void,
+        onStop: @escaping () -> Void,
+        onSlashCommand: ((SlashCommand) -> Void)? = nil
+    ) {
+        self.placeholder = placeholder
+        self._text = text
+        self.place = place
+        self.isStreaming = isStreaming
+        self.accentTint = accentTint
+        self.queuesWhileBusy = queuesWhileBusy
+        self.onSend = onSend
+        self.onStop = onStop
+        self.onSlashCommand = onSlashCommand
+        _showsPlus = State(initialValue: initialPlus || initialPlusSection != nil)
+        _startSection = State(initialValue: initialPlusSection)
+    }
 
     /// The closures are made anew with every redraw of the chat around the field, as a reply
     /// streams in; what they do reads its state through the owner's storage, so a field that
@@ -42,6 +81,7 @@ struct Composer: View, Equatable {
         MainActor.assumeIsolated {
             lhs.placeholder == rhs.placeholder && lhs.text == rhs.text && lhs.place == rhs.place
                 && lhs.isStreaming == rhs.isStreaming && lhs.queuesWhileBusy == rhs.queuesWhileBusy
+                && lhs.accentTint == rhs.accentTint
         }
     }
 
@@ -74,32 +114,63 @@ struct Composer: View, Equatable {
         // From the list: who is in the room does not change as a reply streams into it.
         case let .room(id): model.roomList.first { $0.id == id }?.memberIDs.compactMap { model.agent($0) } ?? []
         }
-        return picked.map(\.insert) + names.map { "@" + $0.name } + model.skills.map { "/" + $0.id }
+        return picked.map(\.insert) + names.map { "@" + $0.name }
     }
 
     /// One line of text with its padding: the buttons sit centred on it, and on the last line as
     /// the text grows.
-    static let lineRow = ComposerTextView.minHeight + 20
+    static let lineRow = ComposerTextView.minHeight + 2 * Theme.Conversation.fieldPadding
 
     var body: some View {
         let options = suggestions
-        let menuOpen = token != nil
+        let menuOpen = token != nil && !showsPlus
         HStack(alignment: .bottom, spacing: 6) {
-            PlusButton { showsPlus.toggle() }
-                .popover(isPresented: $showsPlus, arrowEdge: .top) {
-                    PlusMenu(place: place, chips: chips, onToggle: toggle, onImport: importFromMac)
+            PlusButton {
+                startSection = nil
+                showsPlus.toggle()
+            }
+            .background {
+                Group {
+                    Button("Attach files", action: importFromMac)
+                        .keyboardShortcut("u", modifiers: .command)
+                    Button("Choose skill") {
+                        if showsPlus && startSection == .skills {
+                            closePlus()
+                        } else {
+                            startSection = .skills
+                            showsPlus = true
+                        }
+                    }
+                    .keyboardShortcut("s", modifiers: [.option, .command])
                 }
-                .frame(height: Self.lineRow)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+            }
+            .frame(height: Self.lineRow)
 
             VStack(alignment: .leading, spacing: 6) {
+                if let failed = failedFiles.first {
+                    HStack(spacing: Theme.actionGap) {
+                        Label("Couldn’t attach " + failed, systemImage: "exclamationmark.triangle")
+                            .font(Theme.rowDetail)
+                            .foregroundStyle(Theme.danger)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if failedFiles.count > 1 { Text("+\(failedFiles.count - 1)").font(Theme.meta) }
+                        Spacer(minLength: 0)
+                        ChromeButton(symbol: "xmark", help: "Dismiss") { failedFiles = [] }
+                    }
+                    .help(failedFiles.joined(separator: "\n"))
+                }
                 if !chips.isEmpty {
                     ScrollView(.horizontal) {
                         HStack(alignment: .bottom, spacing: 6) {
                             ForEach(chips) { chip in
                                 if chip.reference.isPicture, let url = model.fileURL(for: chip.reference) {
-                                    PictureChip(url: url) { chips.removeAll { $0 == chip } }
+                                    PictureChip(url: url, show: { showFile(chip) }) { chips.removeAll { $0 == chip } }
                                 } else {
-                                    Chip(suggestion: chip) { chips.removeAll { $0 == chip } }
+                                    Chip(suggestion: chip, show: { showFile(chip) }) { chips.removeAll { $0 == chip } }
                                 }
                             }
                         }
@@ -110,8 +181,8 @@ struct Composer: View, Equatable {
                 ZStack(alignment: .topLeading) {
                     if text.isEmpty {
                         Text(placeholder)
-                            .font(Theme.body)
-                            .foregroundStyle(Theme.tertiary)
+                            .font(Theme.Prose.body)
+                            .foregroundStyle(Theme.secondary)
                             .lineLimit(1)
                             .allowsHitTesting(false)
                     }
@@ -125,56 +196,83 @@ struct Composer: View, Equatable {
                         onPaste: paste
                     )
                     .frame(height: textHeight)
+                    .disabled(showsPlus)
                 }
-                .padding(.vertical, 10)
+                .padding(.vertical, Theme.Conversation.fieldPadding)
             }
 
-            // Empty and idle in a chat: talk with the teammate out loud (ADR 0042).
+            // Empty and idle in a chat: subtle mic to dictate + accented voice wave to talk out loud.
             if case let .chat(agentID) = place, text.isEmpty, chips.isEmpty, !isStreaming {
-                TalkButton(agentID: agentID)
+                SendButton(
+                    mode: .dictate,
+                    enabled: true,
+                    subtle: true
+                ) {
+                    dictate()
+                }
+                .frame(height: Self.lineRow)
+
+                TalkButton(agentID: agentID, accentTint: accentTint)
                     .frame(height: Self.lineRow)
                     .transition(.opacity)
+            } else {
+                // Text wins: mid-answer it joins the teammate's next step; empty, the button stops it.
+                SendButton(
+                    mode: canSend ? .send : isStreaming ? .stop : .dictate,
+                    enabled: true,
+                    accentTint: canSend ? accentTint : nil
+                ) {
+                    if canSend { send() } else if isStreaming { onStop() } else { dictate() }
+                }
+                .frame(height: Self.lineRow)
             }
-
-            // Text wins: mid-answer it joins the teammate's next step; empty, the button stops it.
-            SendButton(
-                mode: canSend ? .send : isStreaming ? .stop : .dictate,
-                enabled: true
-            ) {
-                if canSend { send() } else if isStreaming { onStop() } else { dictate() }
-            }
-            .frame(height: Self.lineRow)
         }
-        .padding(.leading, 5)
-        .padding(.trailing, 7)
-        .padding(.vertical, 3)
-        .frame(minHeight: 42)
+        .padding(Theme.Conversation.fieldInset)
         .modifier(ComposerSurface())
-        // Floats above the field, so opening it never pushes the conversation around.
+        // Floats above the field, anchored by its bottom edge so it never grows downward or
+        // pushes the conversation around.
         .overlay(alignment: .topLeading) {
-            if menuOpen {
-                Group {
-                    if options.isEmpty {
-                        EmptyMenu(trigger: token?.trigger ?? .command)
-                    } else {
-                        SuggestionMenu(
-                            options: options,
-                            highlighted: min(highlighted, options.count - 1),
-                            onHoverIndex: { highlighted = $0 },
-                            onChoose: { choose($0) }
-                        )
+            Color.clear
+                .frame(height: 0)
+                .overlay(alignment: .bottomLeading) {
+                    if showsPlus {
+                        let buttonDrop = textHeight
+                            + 2 * Theme.Conversation.fieldPadding
+                            + 2 * Theme.Conversation.fieldInset
+                            + (chips.isEmpty ? 0 : Theme.Conversation.chipHeight + 14)
+                        PlusMenu(place: place, section: startSection, choose: selectFromPlus,
+                                 onImport: importFromMac, close: closePlus)
+                            .id(startSection)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background(MenuClickBoundary(buttonDrop: buttonDrop) { showsPlus = false })
+                            .padding(.bottom, Theme.AddMenu.gap)
+                            .transition(.identity)
+                    } else if menuOpen {
+                        Group {
+                            if options.isEmpty {
+                                EmptyMenu(trigger: token?.trigger ?? .command)
+                            } else {
+                                SuggestionMenu(
+                                    options: options,
+                                    highlighted: min(highlighted, options.count - 1),
+                                    onHoverIndex: { highlighted = $0 },
+                                    onChoose: { choose($0) }
+                                )
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, Theme.AddMenu.gap)
+                        .transition(.opacity)
                     }
                 }
-                .background(GeometryReader { proxy in
-                    Color.clear.preference(key: MenuHeight.self, value: proxy.size.height)
-                })
-                // The menu's bottom sits 8 pt above the field's top.
-                .offset(y: -(menuHeight + 8))
-                .transition(.opacity)
-            }
         }
-        .onPreferenceChange(MenuHeight.self) { menuHeight = $0 }
+        .sheet(item: $preview) { FilePreviewSheet(file: $0) }
+        .onChange(of: place) {
+            showsPlus = false
+            startSection = nil
+        }
         .onChange(of: text) {
+            showsPlus = false
             highlighted = 0
             if let idx = historyIndex {
                 let history = model.sentPromptHistory(in: place)
@@ -183,17 +281,14 @@ struct Composer: View, Equatable {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .musterAttachDroppedFiles)) { note in
-            guard let target = note.userInfo?["targetID"] as? UUID,
-                  let urls = note.userInfo?["urls"] as? [URL],
-                  !urls.isEmpty
-            else { return }
-            let matchesPlace: Bool = switch place {
-            case let .chat(id): id == target
-            case let .room(id): id == target
-            }
-            guard matchesPlace, let owner else { return }
-            attachFiles(urls, for: owner)
+        .onChange(of: model[composer: place].replyID) { _, target in
+            if target != nil { focusToken += 1 }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            showsPlus = false
+        }
+        .onChange(of: chips.count) { old, new in
+            if new > old && !showsPlus { focusToken += 1 }
         }
         .animation(Theme.quick, value: menuOpen)
         .animation(reduceMotion ? nil : Theme.settle, value: chips)
@@ -203,6 +298,10 @@ struct Composer: View, Equatable {
     // MARK: - Actions
 
     private func handle(_ key: ComposerTextView.Key, options: [Suggestion]) -> Bool {
+        if showsPlus && key == .escape {
+            closePlus()
+            return true
+        }
         if token == nil {
             switch key {
             case .up where historyIndex != nil || text.isEmpty:
@@ -251,10 +350,17 @@ struct Composer: View, Equatable {
     }
 
     private func choose(_ suggestion: Suggestion) {
+        if case .skill = suggestion.reference {
+            var selection = model[composer: place]
+            text = selection.addSkill(suggestion, replacingTokenIn: text)
+            model[composer: place] = selection
+            dismissedAt = nil
+            focusToken += 1
+            return
+        }
         if case let .slashCommand(command) = suggestion.reference, let onSlashCommand {
             text = ""
             picked = []
-            chips = []
             dismissedAt = nil
             onSlashCommand(command)
             focusToken += 1
@@ -265,8 +371,18 @@ struct Composer: View, Equatable {
         focusToken += 1
     }
 
-    private func toggle(_ suggestion: Suggestion) {
-        if let index = chips.firstIndex(of: suggestion) {
+    private func closePlus() {
+        showsPlus = false
+        focusToken += 1
+    }
+
+    private func selectFromPlus(_ suggestion: Suggestion) {
+        closePlus()
+        if case let .slashCommand(command) = suggestion.reference {
+            onSlashCommand?(command)
+            return
+        }
+        if let index = chips.firstIndex(where: { $0.reference == suggestion.reference }) {
             chips.remove(at: index)
         } else {
             chips.append(suggestion)
@@ -275,21 +391,21 @@ struct Composer: View, Equatable {
 
     private func importFromMac() {
         showsPlus = false
-        guard let owner else { return }
+        guard owner != nil else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.prompt = "Attach"
         guard panel.runModal() == .OK else { return }
-        attachFiles(panel.urls, for: owner)
+        model.attachFiles(panel.urls, in: place)
     }
 
-    private func attachFiles(_ urls: [URL], for owner: UUID) {
-        for url in urls where !url.hasDirectoryPath {
-            guard let reference = try? model.importFile(url, for: owner) else { continue }
-            chips.append(Suggestion(reference: reference, title: url.lastPathComponent, detail: "", insert: ""))
+    private func showFile(_ chip: Suggestion) {
+        guard let url = model.fileURL(for: chip.reference) else {
+            failedFiles = [chip.title]
+            return
         }
-        focusToken += 1
+        preview = PreviewedFile(url: url)
     }
 
     /// Finder files and pictures become attachments; text is left to the field. When the
@@ -298,19 +414,20 @@ struct Composer: View, Equatable {
         guard let owner else { return false }
         let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         if !files.isEmpty {
-            for url in files {
-                guard let reference = try? model.importFile(url, for: owner) else { continue }
-                chips.append(Suggestion(reference: reference, title: url.lastPathComponent, detail: "", insert: ""))
-            }
+            model.attachFiles(files, in: place)
             return true
         }
         guard board.string(forType: .string) == nil,
               let image = NSImage(pasteboard: board),
               let tiff = image.tiffRepresentation,
-              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
-              let reference = try? model.importPastedImage(png, for: owner),
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return false }
+        guard let reference = try? model.importPastedImage(png, for: owner),
               case let .file(_, path) = reference
-        else { return false }
+        else {
+            failedFiles = ["image"]
+            return true
+        }
+        failedFiles = []
         chips.append(Suggestion(reference: reference, title: (path as NSString).lastPathComponent, detail: "", insert: ""))
         return true
     }
@@ -332,38 +449,43 @@ struct Composer: View, Equatable {
             return
         }
         // A pick whose word was deleted from the text no longer counts.
-        let inline = picked.filter { text.contains($0.insert) }.map(\.reference)
-        onSend(chips.map(\.reference) + inline)
-        picked = []
-        chips = []
+        let references = model[composer: place].references(in: text)
+        let missing = references.compactMap { reference -> String? in
+            guard case let .file(_, path) = reference, model.fileURL(for: reference) == nil else { return nil }
+            return (path as NSString).lastPathComponent
+        }
+        guard missing.isEmpty else {
+            failedFiles = missing
+            return
+        }
+        onSend(references)
+        model[composer: place] = ComposerSelection()
         dismissedAt = nil
         historyIndex = nil
         draftBeforeHistory = ""
     }
 }
 
-private struct MenuHeight: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
 /// Starts a call with the teammate: talk, hear it answer, talk again.
 private struct TalkButton: View {
     @Environment(AppModel.self) private var model
     let agentID: UUID
+    var accentTint: Tint? = nil
     @State private var hovering = false
 
     var body: some View {
         let inCall = model.call?.agentID == agentID
+        let fill = accentTint.map { Theme.userBubble(for: $0) } ?? Theme.userBubble
+        let fg = accentTint == nil ? Theme.userText : Color.white
         Button {
             inCall ? model.endCall() : model.startCall(with: agentID)
         } label: {
             Image(systemName: "waveform")
                 .font(Theme.Glyph.composerButton)
-                .foregroundStyle(inCall ? Theme.text : Theme.secondary)
-                .frame(width: 28, height: 28)
-                .background(hovering || inCall ? Theme.hover : Theme.raised, in: Circle())
-                .frame(width: 34, height: 34)
+                .foregroundStyle(fg)
+                .frame(width: Theme.Conversation.button, height: Theme.Conversation.button)
+                .background(fill.opacity(hovering || inCall ? Theme.Conversation.sendHover : 1), in: Circle())
+                .frame(width: Theme.Conversation.target, height: Theme.Conversation.target)
                 .contentShape(Circle())
         }
         .buttonStyle(PressableStyle())
@@ -385,15 +507,16 @@ private struct PlusButton: View {
             Image(systemName: "plus")
                 .font(Theme.Glyph.composerButton)
                 .foregroundStyle(Theme.secondary)
-                .frame(width: 28, height: 28)
-                .background(hovering ? Theme.hover : Theme.raised, in: Circle())
-                .frame(width: 34, height: 34)
+                .frame(width: Theme.Conversation.button, height: Theme.Conversation.button)
+                .background(hovering ? Theme.Conversation.buttonHover : Theme.Conversation.buttonFill, in: Circle())
+                .frame(width: Theme.Conversation.target, height: Theme.Conversation.target)
                 .contentShape(Circle())
         }
         .buttonStyle(PressableStyle())
         .onHover { hovering = $0 }
         .animation(Theme.quick, value: hovering)
-        .help("Attach files, apps and skills")
+        .clickable()
+        .help("Attach files (⌘U), skills (⌥⌘S) or apps")
         .accessibilityLabel("Attach files, apps and skills")
     }
 }
@@ -401,76 +524,99 @@ private struct PlusButton: View {
 /// Something added with +, above the text: an icon, a name, and a way to take it back.
 private struct Chip: View {
     let suggestion: Suggestion
+    let show: () -> Void
     let onRemove: () -> Void
+    @State private var hovered = false
 
-    var body: some View {
-        HStack(spacing: 6) {
-            ReferenceIcon(reference: suggestion.reference, size: 16)
+    private var label: some View {
+        HStack(spacing: Theme.Conversation.panelActionGap) {
+            ReferenceIcon(reference: suggestion.reference, size: Theme.Conversation.chipIcon)
             Text(suggestion.title)
                 .font(Theme.control)
-                .foregroundStyle(Theme.reference)
                 .lineLimit(1)
-            Button(action: onRemove) {
-                Image(systemName: "xmark")
-                    .font(Theme.Glyph.removeChip)
-                    .foregroundStyle(Theme.secondary)
-                    .frame(width: 14, height: 14)
-            }
-            .buttonStyle(PressableStyle())
-            .accessibilityLabel("Remove \(suggestion.title)")
+                .truncationMode(.middle)
+                .frame(maxWidth: Theme.Conversation.chipTitleLimit)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 4)
-        .frame(height: 26)
-        .background(Theme.reference.opacity(0.12), in: Capsule())
+        .foregroundStyle(Theme.reference)
+    }
+
+    var body: some View {
+        HStack(spacing: Theme.actionGap) {
+            if case .file = suggestion.reference {
+                Button(action: show) { label }
+                    .buttonStyle(PressableStyle())
+                    .clickable()
+                    .onHover { hovered = $0 }
+                    .help("Preview " + suggestion.title)
+            } else {
+                label
+            }
+            RemoveAttachment(name: suggestion.title, action: onRemove)
+        }
+        .padding(.leading, Theme.Conversation.rowPadding)
+        .padding(.trailing, Theme.actionGap)
+        .frame(height: Theme.Conversation.chipHeight)
+        .background(Theme.reference.opacity(hovered ? 0.20 : 0.12), in: Capsule())
     }
 }
 
-/// A picture waiting to go: just the picture, with a way to take it back on hover.
+private struct RemoveAttachment: View {
+    let name: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(Theme.Glyph.removeChip)
+                .foregroundStyle(hovered ? Theme.text : Theme.secondary)
+                .frame(width: Theme.Conversation.chipClose, height: Theme.Conversation.chipClose)
+                .background(hovered ? Theme.selected : Theme.composer, in: Circle())
+        }
+        .buttonStyle(PressableStyle())
+        .onHover { hovered = $0 }
+        .clickable()
+        .help("Remove " + name)
+        .accessibilityLabel("Remove " + name)
+    }
+}
+
 private struct PictureChip: View {
     let url: URL
+    let show: () -> Void
     let onRemove: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        PictureThumbnail(url: url, side: 64)
-            .overlay(alignment: .topTrailing) {
-                Button(action: onRemove) {
-                    Image(systemName: "xmark")
-                        .font(Theme.Glyph.removePicture)
-                        .foregroundStyle(Theme.userText)
-                        .frame(width: 18, height: 18)
-                        .background(Theme.userBubble, in: Circle())
-                        .overlay(Circle().strokeBorder(Theme.composer, lineWidth: 1.5))
-                }
-                .buttonStyle(PressableStyle())
-                .offset(x: 5, y: -5)
+        Button(action: show) {
+            PictureThumbnail(url: url, side: Theme.Conversation.draftPicture)
+                .opacity(hovering ? Theme.Conversation.sendHover : 1)
+        }
+        .buttonStyle(PressableStyle())
+        .clickable()
+        .help("Preview " + url.lastPathComponent)
+        .overlay(alignment: .topTrailing) {
+            RemoveAttachment(name: url.lastPathComponent, action: onRemove)
+                .padding(Theme.actionGap)
                 .opacity(hovering ? 1 : 0)
-                .accessibilityLabel("Remove picture")
-            }
-            .padding(.top, 5)
-            .padding(.trailing, 5)
-            .onHover { hovering = $0 }
-            .animation(Theme.quick, value: hovering)
+        }
+        .onHover { hovering = $0 }
     }
 }
 
-/// The field's ground: Liquid Glass on macOS 26, where it floats over the conversation. Before
-/// it, a 1 pt ring between two concentric fills (21 = 20 + 1), not a stroke: a stroked shape
-/// leaves a hard sliver where the straight edge meets the curve.
 private struct ComposerSurface: ViewModifier {
-    @Environment(\.flatSurfaces) private var flat
-
     func body(content: Content) -> some View {
-        if #available(macOS 26, *), !flat {
-            content
-                .padding(1)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
-        } else {
-            content
-                .background(Theme.composer, in: RoundedRectangle(cornerRadius: 20))
-                .padding(1)
-                .background(Theme.hairlineStrong, in: RoundedRectangle(cornerRadius: 21))
+        // Concentric fills avoid seams where a stroked capsule meets its straight sides.
+        let radius = Theme.Conversation.fieldRadius
+        let rim = Theme.Conversation.rim
+        content.background {
+            RoundedRectangle(cornerRadius: radius - rim)
+                .fill(Theme.composer)
+                .padding(rim)
+                .background(Theme.composerBorder, in: RoundedRectangle(cornerRadius: radius))
+                .shadow(color: Theme.Conversation.fieldShadow, radius: Theme.Conversation.shadowRadius, y: Theme.Conversation.shadowY)
+                .allowsHitTesting(false)
         }
     }
 }

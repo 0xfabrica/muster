@@ -35,7 +35,7 @@ private struct GeneralSections: View {
                 SettingsHairline()
                 SettingsToggleRow(
                     title: "Crew around the notch",
-                    detail: "On a Mac with a notch, the teammate that needs you shows beside the camera. Hover for what it is doing; click to open its chat.",
+                    detail: "On a Mac with a notch, hover for who needs you, who is working and who answered. It opens by itself when something comes while you are in another app.",
                     isOn: $showsNotchIsland
                 )
                 SettingsHairline()
@@ -135,7 +135,7 @@ private struct ElevenLabsRows: View {
                         ForEach(voices) { Text($0.name).tag(Optional($0.id)) }
                     }
                     .labelsHidden()
-                    Button("Remove Key") { try? model.setElevenLabsKey("") }
+                    Button("Remove Key…") { Removal.key(for: "ElevenLabs") { try? model.setElevenLabsKey("") }.ask() }
                         .buttonStyle(.textLink)
                 }
             }

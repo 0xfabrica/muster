@@ -85,7 +85,7 @@ public struct ConnectorEditor: View {
                                 .font(Theme.rowDetail)
                                 .foregroundStyle(Theme.text)
                             Spacer()
-                            Button("Use Sign-in") {
+                            Button("Use Sign-In") {
                                 connector.signIn = true
                                 connect()
                             }
@@ -225,9 +225,8 @@ public struct ConnectorEditor: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Button("Delete", role: .destructive) {
-                model.deleteConnector(connector.id)
-                dismiss()
+            Button("Remove…", role: .destructive) {
+                Removal.connector(connector, from: model) { dismiss() }.ask()
             }
             .buttonStyle(SecondaryButtonStyle())
             Spacer()

@@ -96,6 +96,56 @@ struct RichTextTests {
         #expect(ModelName.display("") == "Default")
     }
 
+    @Test func standaloneImageAndVideoLinesParseAsMediaBlocks() {
+        let reply = """
+        Ready for review:
+
+        ![Hero keyframe](https://cdn.picsart.com/hero.png)
+
+        [Launch Reel 9:16](https://cdn.higgsfield.ai/reel.mp4)
+
+        https://cdn.fal.media/clip.mov
+
+        Watch inline [clip](https://cdn.fal.media/clip.mp4) in text.
+        """
+        #expect(RichBlock.parse(reply) == [
+            .paragraph("Ready for review:"),
+            .media(kind: .image, alt: "Hero keyframe", url: "https://cdn.picsart.com/hero.png"),
+            .media(kind: .video, alt: "Launch Reel 9:16", url: "https://cdn.higgsfield.ai/reel.mp4"),
+            .media(kind: .video, alt: "clip.mov", url: "https://cdn.fal.media/clip.mov"),
+            .paragraph("Watch inline [clip](https://cdn.fal.media/clip.mp4) in text."),
+        ])
+    }
+
+    @Test func previewCardsRequireMediaFilesOrUncredentialedWebLinks() {
+        for raw in ["file:///tmp/Example.app", "file://server/share/photo.png", "https://user:pass@example.org/file.mp4", "https:video.mp4"] {
+            let line = "![Preview](\(raw))"
+            #expect(RichBlock.parse(line) == [.paragraph(line)])
+        }
+        #expect(RichBlock.parse("![Local](file:///tmp/a.png)") == [.media(kind: .image, alt: "Local", url: "file:///tmp/a.png")])
+    }
+
+    @Test func zeroAllocationLineCountFirstLinesAndDiffStatsAreExact() {
+        let multi = "a\nb\nc\nd"
+        #expect(RichBlock.lineCount(of: multi) == 4)
+        #expect(RichBlock.lineCount(of: "single") == 1)
+        #expect(RichBlock.firstLines(of: multi, limit: 2) == "a\nb")
+        #expect(RichBlock.firstLines(of: multi, limit: 10) == multi)
+
+        let diff = """
+        --- a/App.swift
+        +++ b/App.swift
+        @@ -1,3 +1,4 @@
+         let a = 1
+        -let b = 2
+        +let b = 3
+        +let c = 4
+        """
+        let stats = RichBlock.diffStats(in: diff)
+        #expect(stats.added == 2)
+        #expect(stats.removed == 1)
+    }
+
     @Test func draftsOpenInMailWithEveryField() throws {
         let draft = Draft(to: ["ana@ruiz.es"], cc: ["ops@muster.app"], subject: "Card expired", body: "Hi Ana,\nnew card?")
         let url = try #require(draft.mailtoURL)
@@ -166,5 +216,134 @@ struct TableExportTests {
     @Test func csvQuotesWhatNeedsQuotingAndDropsMarks() {
         let text = TableExport.csv(header: ["Name", "Note"], rows: [["**Relay**", "says \"hi\", twice"], ["Crew", "ok"]])
         #expect(text == "Name,Note\nRelay,\"says \"\"hi\"\", twice\"\nCrew,ok")
+    }
+}
+
+@Test func tableOrderCyclesThroughStableNumericSortAndOriginalRows() {
+    var order = TableOrder()
+    let rows = [["A", "€1.200,50"], ["B", "-2,5"], [], ["C", "€1,200.50"], ["D", "9"]]
+    order.cycle(1)
+    #expect(order.indices(rows) == [1, 4, 0, 3, 2])
+    order.cycle(1)
+    #expect(order.indices(rows) == [0, 3, 4, 1, 2])
+    order.cycle(1)
+    #expect(order.indices(rows) == Array(rows.indices))
+    order.cycle(0)
+    #expect(order.indices(rows) == [0, 1, 3, 4, 2])
+}
+
+@Suite("Tables read as tables")
+struct TableReadingTests {
+    @Test func searchNeedsEveryWordInAnyCell() {
+        let rows = [["Okta", "Mira Sol"], ["Nóminas", "Ada Lin"], ["Slack", "Ada Lin"]]
+        #expect(TableSearch.indices(rows, matching: "ada nominas") == [1])
+        #expect(TableSearch.indices(rows, matching: " ") == [0, 1, 2])
+        #expect(TableSearch.indices(rows, matching: "zoom").isEmpty)
+    }
+
+    @Test func aColumnOfStatesIsToldFromProse() {
+        #expect(TableStatus.isColumn(["Needs review", "Approved", "Revoke"]))
+        #expect(TableStatus.isColumn(["✅ Hecho", "Pendiente", "", "En revisión"]))
+        #expect(!TableStatus.isColumn(["Reword", "Keep", "Reword"]))
+        #expect(!TableStatus.isColumn(["Approved", "The document says it was approved last week"]))
+        #expect(TableStatus.of("Failed") == .bad && TableStatus.of("Owner") == .neutral)
+    }
+}
+
+@Suite("Table columns")
+struct TableColumnsTests {
+    @Test func shortColumnsKeepTheirTextAndLongOnesShareTheRest() {
+        let widths = TableColumns.widths(ideal: [430, 60, 900], available: 560, floor: 110)
+        #expect(widths == [250, 60, 250])
+    }
+
+    @Test func aTableThatFitsFillsTheWidth() {
+        #expect(TableColumns.widths(ideal: [100, 50], available: 250, floor: 110) == [150, 100])
+    }
+
+    @Test func tooManyColumnsStopAtTheNarrowest() {
+        #expect(TableColumns.widths(ideal: [300, 40, 300], available: 200, floor: 110) == [110, 40, 110])
+        #expect(TableColumns.widths(ideal: [], available: 200, floor: 110).isEmpty)
+    }
+
+    @Test func noLongColumnFallsUnderTheFloorWhileTheTableFits() {
+        let widths = TableColumns.widths(ideal: [111, 112, 700, 20], available: 351, floor: 110)
+        #expect(widths.reduce(0, +) == 351)
+        #expect(widths.prefix(3).allSatisfy { $0 >= 110 })
+    }
+}
+
+@Suite("Connector results")
+struct ToolResultTests {
+    @Test func aListReadsAsCountAndNames() {
+        let result = ToolResult(#"{"total_count":5,"items":[{"number":228,"title":"CI: \"green\"","state":"CLOSED","labels":[{"name":"x"}]}]}"#)
+        #expect(result.count == "5 results")
+        #expect(result.rows.map(\.title) == ["#228 CI: \"green\""])
+        #expect(result.rows.first?.detail == "closed")
+        #expect(ToolResult("[]").count == "No results")
+        #expect(ToolResult(#"[{"name":"a"},{"name":"b"}]"#).count == "2 results")
+    }
+
+    @Test func aResultCutHalfwayKeepsWhatArrivedWhole() {
+        let result = ToolResult(#"{"issues":[{"number":1,"title":"One"},{"number":2,"title":"Tw … (cut) … "}]}"#.replacingOccurrences(of: #" "}]}"#, with: ""))
+        #expect(result.count == nil)
+        #expect(result.rows.map(\.title) == ["#1 One"])
+        #expect(result.laidOut.hasPrefix("{\n  \"issues\": [\n    {\n      \"number\": 1,"))
+    }
+
+    @Test func plainTextIsLeftAlone() {
+        let result = ToolResult("One page: {draft}")
+        #expect(!result.isJSON && result.count == nil && result.laidOut == "One page: {draft}")
+    }
+
+    @Test func aPatternReadsAsItsTerms() {
+        #expect(Activity.searchTerms(#"slice\(|Cargar|LoadMore"#) == ["slice(", "Cargar", "LoadMore"])
+        #expect(Activity.searchTerms("(a|b)c") == ["(a|b)c"])
+        #expect(Activity.searchTerms("Lucía") == ["Lucía"])
+        #expect(Activity(kind: .connector, subject: "search_pull_requests").toolLabel == "Search pull requests")
+    }
+
+    @Test func connectorCallsFoldUnlessTheyWaitOrFail() {
+        func folds(_ status: Activity.Status) -> Bool { Activity(kind: .connector, subject: "x", status: status).folds }
+        #expect(folds(.done) && folds(.running))
+        #expect(!folds(.waiting) && !folds(.failed) && !folds(.denied))
+        // A new routine is news, so it stays in view.
+        #expect(!Activity(kind: .schedule, subject: "Weekly memo", status: .done).folds)
+    }
+
+    @Test func aFailedCallFoldsOnlyOnceItsRetryWorked() {
+        func call(_ tool: String, _ status: Activity.Status) -> ChatMessage {
+            ChatMessage(role: .assistant, content: "", activity: Activity(kind: .connector, subject: tool, status: status, app: "GitHub"))
+        }
+        let retried = [call("list", .failed), call("list", .done), call("read", .done)]
+        #expect(TimelineRow.rows(retried).count == 1)
+        // Another tool working, or a retry after the person wrote again, does not make up for it.
+        #expect(TimelineRow.rows([call("list", .failed), call("read", .done)]).count == 2)
+        let later = [call("list", .failed), ChatMessage(role: .user, content: "again"), call("list", .done)]
+        #expect(TimelineRow.rows(later).count == 3)
+    }
+}
+
+@Suite("Dot dither")
+struct DotDitherTests {
+    @Test func brighterMeansMoreDotsAndEveryThresholdIsUsedOnce() {
+        #expect(Set(DotDither.order).count == 64)
+        func dots(_ strength: Double) -> Int {
+            // A reach far past the field: the level is close to even across it.
+            DotDither.cells(DotLight(x: 0.5, y: 0.5, reach: 50, strength: strength), columns: 64, rows: 64).count { $0 > 0 }
+        }
+        #expect(dots(0) == 0)
+        #expect(dots(0.25) < dots(0.5) && dots(0.5) < dots(1))
+        #expect(abs(dots(0.5) - 2_048) < 80)
+    }
+
+    @Test func theLoopClosesAndAStillLightIgnoresTime() {
+        let moving = DotLight(x: 0.5, y: 0.3, ripple: 1)
+        let start = DotDither.cells(moving, columns: 40, rows: 60, phase: 0)
+        #expect(DotDither.cells(moving, columns: 40, rows: 60, phase: 0.4) != start)
+        let still = DotLight(x: 1, y: 0)
+        #expect(DotDither.cells(still, columns: 40, rows: 60, phase: 0) == DotDither.cells(still, columns: 40, rows: 60, phase: 0.4))
+        #expect(abs(moving.level(atX: 0.4, y: 0.4, aspect: 1, phase: 0) - moving.level(atX: 0.4, y: 0.4, aspect: 1, phase: 1)) < 1e-9)
+        #expect(DotDither.cells(still, columns: 0, rows: 5).isEmpty)
     }
 }

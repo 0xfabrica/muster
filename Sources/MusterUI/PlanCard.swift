@@ -30,14 +30,14 @@ struct PlanCard: View {
         .textSelection(.enabled)
     }
 
-    /// "Plan", then how far it has got; the summary names the step in progress.
+    /// "Plan", then how far it has got. The step in progress is lit in the list, so it is not named twice.
     private var header: some View {
         HStack(spacing: 7) {
             Text("Plan")
                 .font(Theme.cardHeader)
                 .foregroundStyle(Theme.secondary)
             Spacer(minLength: 8)
-            Text(plan.summary)
+            Text("\(plan.completedCount) of \(plan.items.count)")
                 .font(Theme.meta)
                 .foregroundStyle(Theme.tertiary)
                 .lineLimit(1)

@@ -47,10 +47,9 @@ flowchart LR
 - **Quick Ask (`⌥Space`):** A lightweight floating composer available over any Mac app. Pick a
   teammate or room (`⌥←` / `⌥→` or `⌘1–9`), fire off a message, and stay in whatever app you were
   using.
-- **Decision cards & Waiting strip:** When a teammate needs a call from you — a **Choice** card, a
+- **Decision cards & Waiting badges:** When a teammate needs a call from you — a **Choice** card, a
   **Ship request** for a pull request, a command **Approval**, or a **Draft** email — Muster places
-  an amber waiting badge on its sidebar row and surfaces it in the **Waiting for you** strip at the
-  top of the sidebar. Answering by click or by typing in the chat settles the card and folds it into
+  an amber waiting badge and status label directly on its sidebar row. Answering by click or by typing in the chat settles the card and folds it into
   one compact line.
 
 ---
@@ -98,6 +97,26 @@ Key guarantees in the loop:
 - **Deferred rare tools (ADR 0040):** Rarely needed tool groups (Mac apps, voice, data cards,
   computer use, vault) are advertised by name and loaded on demand via `tool_search`, keeping the
   base tool schema small and fast.
+- **Earlier messages stay reachable (ADR 0062):** When the window would drop messages, the model
+  gets `search_history` and `read_history`; short older history (up to 16,384 tokens and a quarter
+  of the window) is kept whole instead. With `scope: all_chats` it also looks in the rooms the
+  teammate is in (ADR 0066), never another teammate's private chat. The search is literal and its
+  results are evidence, not instructions.
+- **Loop guard (ADR 0063):** six identical calls with the same answer stop the answer with a plain
+  line saying why; so do 25 calls whose arguments differ only by digits and that all get one same answer. A
+  result that keeps changing is progress and is left alone.
+- **Waiting approvals survive a quit (ADR 0064):** a card that was waiting when Muster closed is
+  still waiting at the next launch. The answer is a one-time yes for that exact call; the model is
+  asked to issue it again and the old card is reused, while any different call asks its own card.
+- **Background handoffs (ADR 0065):** `ask_teammate` with `background: true` returns a handoff id
+  at once; the teammate keeps working and its answer arrives later as a message, when the asker's
+  next answer reads it. `stop_handoff` cancels it; up to four can run at once, and eight for one request.
+- **A screen model (ADR 0068):** a teammate can name a second, picture-capable brain for screen
+  work. `enter_computer_mode(goal)` hands it one goal; it answers with only the computer tools and
+  the ordinary approvals and budgets still apply.
+- **A routine can be started by its webhook (ADR 0069):** a saved routine has an optional private
+  loopback address (`Webhook` in its editor). A POST runs it now with the body as untrusted
+  context; the next scheduled run does not move.
 - **Resilience (ADR 0014):** Transient network errors retry cleanly, and hard provider failures can
   automatically fail over to a configured **backup brain**.
 
@@ -132,7 +151,7 @@ flowchart TD
 1. **Teammate memory (`ownerID`):** Facts private to one teammate (*"Prefers concise Swift 6 code"*,
    *"Never touch production migrations without asking"*). Up to 60 facts are included in its system
    prompt.
-2. **Room memory (`roomID`):** Decisions and conventions scoped to a single room (*"Welcomd Office:
+2. **Room memory (`roomID`):** Decisions and conventions scoped to a single room (*"Sample Office:
    analytics uses PostgreSQL"*). Teammates inside a room can save or drop room memories directly
    with `remember` / `forget`, and you can inspect or edit them anytime from the bookmark button in
    the room header.
@@ -229,7 +248,7 @@ brains:
 |---|---|---|
 | **Cloud API keys** | Anthropic, OpenAI, xAI, DeepSeek, Gemini, OpenRouter, Mistral, Groq, Kimi, Custom OpenAI-compatible | Keys stored in macOS Keychain. Muster fetches live available models per provider and caches them in the picker. |
 | **ChatGPT Plan** | Browser sign-in (`Sign in with ChatGPT`) | Detects your account's plan tier and live model list automatically; models outside your plan stay visible with a lock badge. |
-| **On this Mac** | Claude Code, Codex, OpenCode, Ollama | Uses tools already installed and signed in on your Mac — no API key needed. Discovers installed/local models automatically (e.g., `~/.codex/models_cache.json` and Ollama `/api/tags`). |
+| **On this Mac** | Claude Code, Codex, OpenCode, Gemini plan (Antigravity CLI), Ollama | Uses tools already installed and signed in on your Mac — no API key needed. Gemini plan can sign in with Google from Settings ▸ Brains. Discovers installed/local models automatically (e.g., `agy models`, `~/.codex/models_cache.json` and Ollama `/api/tags`). |
 
 ---
 
@@ -259,7 +278,8 @@ flowchart LR
   explicit approval in the chat.
 - **Auto:** Web reads run without asking; commands and external writes still ask.
 - **Full access:** Explicit per-teammate switch for trusted coding teammates; removes the command
-  sandbox and approval prompt for shell/web calls.
+  sandbox and approval prompt for shell, web and connector calls. Connector tools marked as
+  destructive still ask.
 
 ### Daytona cloud computers (ADR 0051)
 Daytona gives an individual teammate its own isolated Linux or macOS cloud sandbox — completely

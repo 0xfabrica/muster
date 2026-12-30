@@ -18,7 +18,7 @@ struct RoomView: View {
     /// The latest page of lines; Show earlier adds a page (see `ConversationPage`).
     @State private var shownLines = ConversationPage.initial
     /// The message the next one answers. Its author takes the floor unless someone else is named.
-    @State private var replyingTo: ChatMessage?
+    private var replyingTo: ChatMessage? { model.replyTarget(in: .room(listed.id)) }
     @State private var showingPRSheet = false
     @State private var showingMemorySheet = false
     @State private var showingFind = false
@@ -35,7 +35,10 @@ struct RoomView: View {
     private var room: Room { model.room(listed.id) ?? listed }
     private var members: [Agent] { room.memberIDs.compactMap { model.agent($0) } }
     private var isBusy: Bool { model.isBusy(room: room.id) }
-    private var speaker: Agent? { model.roomSpeakers[room.id].flatMap { model.agent($0) } }
+    private var speakerIDs: [UUID] {
+        let writing = model.roomWriters[room.id] ?? []
+        return writing.isEmpty ? model.roomSpeakers[room.id].map { [$0] } ?? [] : writing
+    }
     private var missingKeys: [Agent] { members.filter { model.needsKey($0) } }
     private var findMatches: [UUID] {
         guard showingFind, !findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
@@ -54,7 +57,7 @@ struct RoomView: View {
     var body: some View {
         VStack(spacing: 0) {
             RoomHeader(
-                room: room, hasGitRepo: hasGitRepo, members: members, speakerID: speaker?.id, isBusy: isBusy,
+                room: room, hasGitRepo: hasGitRepo, members: members, speakerIDs: speakerIDs, isBusy: isBusy,
                 canSynthesize: model.canSynthesizeRoom(room.id),
                 hasMessages: !room.messages.isEmpty,
                 memoryCount: activeMemoryCount,
@@ -63,7 +66,7 @@ struct RoomView: View {
                 onSynthesize: { model.synthesizeRoom(room.id) },
                 onHandOffFixes: { model.handOffRoomFixes(room.id, to: $0) },
                 onCompact: { model.compactRoom(room.id) },
-                onClear: { model.clearRoom(room.id) },
+                onClear: { Removal.conversation(in: room, of: model).ask() },
                 onMemories: { showingMemorySheet = true },
                 onCopyMarkdown: { TranscriptSharing.copy(room, from: model) },
                 onExportMarkdown: { TranscriptSharing.export(room, from: model) },
@@ -82,7 +85,7 @@ struct RoomView: View {
                         threadTimeline(proxy: proxy)
                     }
                     .conversationAnchor(startAtBottom: model.scrollPlaces[room.id]?.atBottom ?? true)
-                    .followsBottom(proxy, to: "bottom", isAtBottom: $isAtBottom)
+                    .followsBottom(startAtBottom: model.scrollPlaces[room.id]?.atBottom ?? true, isAtBottom: $isAtBottom)
                     .tracksTopVisibleID { topID in
                         scrollTracker.topVisibleID = topID
                         guard !scrollTracker.restoringScroll else { return }
@@ -120,8 +123,9 @@ struct RoomView: View {
                         DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) }
                     }
                     .onChange(of: revealingMessageID) { _, id in
-                        guard let id, let index = room.messages.firstIndex(where: { $0.id == id }) else { return }
+                        guard let id else { return }
                         revealingMessageID = nil
+                        guard let index = room.messages.firstIndex(where: { $0.id == id }) else { return }
                         shownLines = max(shownLines, room.messages.count - index)
                         DispatchQueue.main.async {
                             withAnimation(reduceMotion ? nil : Theme.settle) {
@@ -243,7 +247,7 @@ struct RoomView: View {
 
     private func threadTimeline(proxy: ScrollViewProxy) -> some View {
         // Not lazy, like the chat: a lazy stack lands past tall replies on blank space.
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Theme.Conversation.timelineGap) {
             let first = max(0, room.messages.count - shownLines)
             if first > 0 {
                 ShowEarlierButton(hidden: first) { shownLines += ConversationPage.size }
@@ -268,10 +272,7 @@ struct RoomView: View {
                         RoomMemoryActivityLine(activity: activity)
                             .padding(.vertical, 2)
                     } else if let author = message.author.flatMap({ model.agent($0) }) {
-                        let isCurrent = isBusy && (
-                            model.roomActiveLines[room.id]?.contains(message.id) == true
-                                || index == room.messages.count - 1
-                        )
+                        let isCurrent = isBusy && model.roomActiveLines[room.id]?.contains(message.id) == true
                         RoomLine(
                             roomID: room.id,
                             message: message, author: author, showsName: opensRun,
@@ -305,9 +306,10 @@ struct RoomView: View {
         .padding(.vertical, 20)
         .frame(maxWidth: Theme.readingWidth + 56)
         .frame(maxWidth: .infinity)
+        .tellsNarrow()
         // Values compared by the room, not closures, so the rows can be skipped.
-        .environment(\.replyToMessage, ReplyAction(owner: room.id, replyingTo: $replyingTo))
-        .environment(\.conversationScroller, ConversationScroller(conversation: room.id, proxy: proxy))
+        .environment(\.replyToMessage, ReplyAction(place: .room(listed.id), model: model))
+        .environment(\.conversationScroller, ConversationScroller(conversation: room.id, proxy: proxy, target: $revealingMessageID))
     }
 
     /// The message field with what sits around it: missing keys, live PR fetch notice, and a reply.
@@ -334,7 +336,11 @@ struct RoomView: View {
             }
             VStack(spacing: 0) {
                 if let replyingTo {
-                    ReplyBanner(quote: model.quote(replyingTo, speaker: nil)) { self.replyingTo = nil }
+                    ReplyBanner(quote: model.quote(replyingTo, speaker: nil), reveal: {
+                        revealingMessageID = replyingTo.id
+                    }, onClose: {
+                        model[composer: .room(listed.id)].replyID = nil
+                    })
                         .transition(.opacity.combined(with: .offset(y: 10)))
                 }
                 Composer(
@@ -370,7 +376,6 @@ struct RoomView: View {
         guard !isBusy else { return }
         model.post(draft, to: room.id, references: references, replyingTo: replyingTo?.id)
         draft = ""
-        replyingTo = nil
     }
 
     private func restoreDraft() {
@@ -382,12 +387,9 @@ struct RoomView: View {
     }
 
     private func handleDroppedFiles(_ items: [URL]) -> Bool {
-        let files = items.filter { $0.isFileURL && !$0.hasDirectoryPath }
+        let files = items.filter(\.isFileURL)
         guard !files.isEmpty else { return false }
-        NotificationCenter.default.post(
-            name: .musterAttachDroppedFiles, object: nil,
-            userInfo: ["targetID": room.id, "urls": files]
-        )
+        model.attachFiles(files, in: .room(room.id))
         return true
     }
 
@@ -411,7 +413,7 @@ struct RoomView: View {
         case .compact: model.compactRoom(room.id)
         case .copy: TranscriptSharing.copy(room, from: model)
         case .export: TranscriptSharing.export(room, from: model)
-        case .clear: model.clearRoom(room.id)
+        case .clear: Removal.conversation(in: room, of: model).ask()
         case .retry: break
         }
     }

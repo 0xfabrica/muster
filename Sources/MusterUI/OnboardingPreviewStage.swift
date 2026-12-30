@@ -69,15 +69,6 @@ struct OnboardingPreviewStage: View {
                             .lineLimit(1)
                     }
                 }
-                // Quiet style pill showing the teammate's active look + eyes at a glance.
-                Text("\(agent.resolvedFinish.title) · \(agent.look.rawValue.capitalized) · \(agent.resolvedEyeStyle.title)")
-                    .font(Theme.tag)
-                    .foregroundStyle(Theme.tertiary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(Theme.canvas.opacity(0.6), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
-                    .padding(.top, 3)
             }
             .padding(.top, 14)
 
@@ -106,18 +97,27 @@ struct OnboardingPreviewStage: View {
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            // Subtle studio backdrop: soft radial tint wash rendered statically by Metal (0% CPU).
+            // The window's own ground, with a light of dots behind the character that moves with each step.
             ZStack {
-                Theme.raised.opacity(0.45)
-                RadialGradient(
-                    colors: [tintColor.opacity(0.18), tintColor.opacity(0.04), Color.clear],
-                    center: UnitPoint(x: 0.5, y: 0.30),
-                    startRadius: 10,
-                    endRadius: 250
+                Theme.canvas
+                DotField(light: spotlight, moving: true)
+                // The light dies out before the name, which reads on the plain ground.
+                LinearGradient(
+                    stops: [.init(color: Theme.canvas.opacity(0), location: 0.34), .init(color: Theme.canvas.opacity(0.94), location: 0.55),
+                            .init(color: Theme.canvas, location: 0.66)],
+                    startPoint: .top, endPoint: .bottom
                 )
             }
         }
         .animation(reduceMotion ? nil : Theme.settle, value: agent.tint)
+    }
+
+    private var spotlight: DotLight {
+        switch step {
+        case .teammate: DotLight(x: 0.5, y: 0.22, reach: 0.62, strength: 0.7, ripple: 1)
+        case .brain: DotLight(x: 1, y: 0.12, reach: 0.95, strength: 0.72, ripple: 1)
+        case .connector: DotLight(x: 0, y: 0.1, reach: 0.9, strength: 0.72, ripple: 1)
+        }
     }
 
     private var cardTransition: AnyTransition {
@@ -160,15 +160,14 @@ private struct OnboardingHeroFigure: View {
                     .frame(width: 158, height: 158)
                     .scaleEffect(rippleScale)
 
-                // Soft concentric halo rings in the teammate's tint.
+                // The dots stop short of the character, so its outline stays clean against them.
                 Circle()
-                    .strokeBorder(tintColor.opacity(hovering && canCustomize ? 0.36 : 0.18), lineWidth: 1)
-                    .frame(width: 162, height: 162)
-                Circle()
-                    .fill(tintColor.opacity(0.12))
-                    .frame(width: 138, height: 138)
+                    .fill(RadialGradient(colors: [Theme.canvas, Theme.canvas.opacity(0)],
+                                         center: .center, startRadius: 62, endRadius: 96))
+                    .frame(width: 192, height: 192)
+                    .opacity(hovering && canCustomize ? 0.8 : 1)
 
-                AgentAvatar(agent: agent, size: 112, mood: mood)
+                AgentAvatar(agent: agent, size: 128, mood: mood)
                     .scaleEffect(popScale)
                     .rotationEffect(.degrees(reduceMotion ? 0 : shuffleAngle))
                     .overlay(alignment: .bottomTrailing) {
@@ -186,7 +185,8 @@ private struct OnboardingHeroFigure: View {
             .contentShape(Circle())
         }
         .buttonStyle(PressableStyle())
-        .disabled(!canCustomize)
+        // Not `.disabled`: that greys the character out for the rest of the way.
+        .allowsHitTesting(canCustomize)
         .onHover { hovering = $0 }
         .animation(Theme.quick, value: hovering)
         .clickable(canCustomize)
@@ -219,9 +219,9 @@ private struct TeammateLivePreviewCard: View {
     private var greeting: String {
         let focus = agent.role.trimmingCharacters(in: .whitespacesAndNewlines)
         if focus.isEmpty || focus.caseInsensitiveCompare("Runs the crew") == .orderedSame {
-            return "Hey! I’m \(agent.name) — ready to help you run the crew whenever you are."
+            return "Hey! I’m \(agent.name), ready to help you run the crew whenever you are."
         }
-        return "Hey! I’m \(agent.name) — focused on \(focus) and ready whenever you are."
+        return "Hey! I’m \(agent.name), focused on \(focus) and ready whenever you are."
     }
 
     var body: some View {
@@ -288,12 +288,12 @@ private struct BrainCrewPreviewCard: View {
     private static let peerA = Agent(
         id: UUID(uuidString: "0B0A1D00-0000-4000-8000-0000000000A1")!,
         name: "Reviewer", providerID: ChatGPTPlan.providerID, model: "claude-opus-4-6",
-        tint: .iris, look: .cat, eyeStyle: .focused, avatarFinish: .plush
+        tint: .iris, look: .cat, eyeStyle: .focused
     )
     private static let peerB = Agent(
         id: UUID(uuidString: "0B0A1D00-0000-4000-8000-0000000000B2")!,
         name: "Scout", providerID: ChatGPTPlan.providerID, model: "grok-4",
-        tint: .amber, look: .sprout, eyeStyle: .curious, avatarFinish: .plush
+        tint: .amber, look: .sprout, eyeStyle: .curious
     )
 
     let agent: Agent
@@ -453,7 +453,7 @@ private struct ToolsSafetyPreviewCard: View {
                     Text("You stay in control")
                         .font(Theme.rowTitle)
                         .foregroundStyle(Theme.text)
-                    Text("Keys stay in macOS Keychain. Sending messages, running commands, or cloud VMs always ask your OK in chat.")
+                    Text("Keys stay in macOS Keychain. Sending messages, running commands, or cloud VMs ask your OK in chat, unless you give full access.")
                         .font(Theme.caption)
                         .foregroundStyle(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)

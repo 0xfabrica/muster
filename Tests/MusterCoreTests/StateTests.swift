@@ -108,6 +108,7 @@ struct FirstLaunchTests {
         let presetIDs = Set(state.providers.map(\.id))
         #expect(!presetIDs.contains(LocalBrain.claudeCode.providerID))
         #expect(!presetIDs.contains(LocalBrain.codex.providerID))
+        #expect(!presetIDs.contains(LocalBrain.gemini.providerID))
         #endif
     }
 
@@ -145,7 +146,7 @@ struct FirstLaunchTests {
         #expect(state.migrated().agents.first?.model == "claude-opus-4-8")
         // Legacy bare aliases upgrade to the newest exact versioned ID for that family.
         state.agents[0].model = "opus"
-        #expect(state.migrated().agents.first?.model == "claude-opus-5-5")
+        #expect(state.migrated().agents.first?.model == "claude-opus-5-6")
         state.agents[0].model = "fable"
         #expect(state.migrated().agents.first?.model == "claude-fable-5-2")
         // A custom model the app does not know is left as typed.

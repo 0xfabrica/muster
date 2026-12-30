@@ -31,12 +31,13 @@ struct LiveReplyBubble: View {
 struct MessageBubble: View, Equatable {
     nonisolated static func == (lhs: MessageBubble, rhs: MessageBubble) -> Bool {
         lhs.message == rhs.message && lhs.isStreaming == rhs.isStreaming && lhs.isLast == rhs.isLast
-            && lhs.teammates == rhs.teammates && lhs.person == rhs.person
+            && lhs.teammates == rhs.teammates && lhs.person == rhs.person && lhs.accentTint == rhs.accentTint
     }
 
     @Environment(AppModel.self) private var model
     @Environment(\.localFileRoot) private var fileRoot
     @Environment(\.messageFlowActions) private var flowActions
+    @Environment(\.stepsOpen) private var showsActions
     let message: ChatMessage
     let isStreaming: Bool
     /// Handed in, never read from the model here: a bubble that reads the model is redrawn on
@@ -46,6 +47,8 @@ struct MessageBubble: View, Equatable {
     var person = ""
     /// True only on the trailing row of a chat, where regenerating or retrying makes sense.
     var isLast = false
+    /// In a 1-on-1 chat, ties the person's own bubble to the teammate's color (nil in rooms).
+    var accentTint: Tint? = nil
     @State private var hovering = false
     /// The emoji popover is open: the actions stay while the pointer is over it.
     @State private var picking = false
@@ -61,15 +64,20 @@ struct MessageBubble: View, Equatable {
                             SentAttachments(references: attachments)
                         }
                         if !message.content.isEmpty {
-                            MentionText(Self.highlightingReferences(message.content, teammates: teammates, root: fileRoot))
-                                .font(Theme.body)
-                                .foregroundStyle(Theme.userText)
+                            MentionText(Self.highlightingReferences(message.content, teammates: teammates, root: fileRoot, accentTint: accentTint))
+                                .font(Theme.Prose.body)
+                                .foregroundStyle(Theme.userBubbleText(for: accentTint))
                                 .lineSpacing(3)
                                 .textSelection(.enabled)
-                                .padding(.horizontal, 15)
-                                .padding(.vertical, 9)
-                                .background(Theme.userBubble, in: RoundedRectangle(cornerRadius: Theme.bubbleRadius, style: .continuous))
+                                .padding(.horizontal, Theme.Prose.userInsetX)
+                                .padding(.vertical, Theme.Prose.userInsetY)
+                                .background(Theme.userBubble(for: accentTint), in: RoundedRectangle(cornerRadius: Theme.bubbleRadius, style: .continuous))
                         }
+                    }
+                    // Its time and actions sit in the free space before it: nothing moves, nothing
+                    // is covered, and no row is kept for them between messages.
+                    .actionsBeside(.leading, shown: (hovering || showsActions) && (!message.content.isEmpty || message.attachments?.isEmpty == false)) {
+                        SentActions(message: message)
                     }
                     .overlay(alignment: .bottomTrailing) {
                         if message.reactions != nil {
@@ -78,32 +86,25 @@ struct MessageBubble: View, Equatable {
                     }
                     // Room for the chips hanging under the bubble.
                     .padding(.bottom, message.reactions == nil ? 0 : Theme.reactionRoom)
-                    // A row always kept under it for its time and copy, shown while the pointer
-                    // is on it: nothing moves, nothing is covered.
-                    if !message.content.isEmpty {
-                        Color.clear
-                            .frame(height: Theme.actionRow)
-                            .overlay(alignment: .trailing) {
-                                if hovering {
-                                    SentActions(message: message)
-                                        .fixedSize()
-                                        .transition(.opacity)
-                                }
-                            }
-                    }
                 }
             }
             .lingeringHover($hovering)
             .animation(Theme.quick, value: hovering)
             .animation(Theme.settle, value: message.reactions)
         case .assistant, .system, .tool:
+            // Structured replies already have their own frames. Keep prose aligned as blocks stream in.
+            let framed = !message.isError && RenderCache.isFramed(message.content)
             HStack {
                 VStack(alignment: .leading, spacing: 6) {
                     // What the model reasoned, apart from the answer and folded until asked for.
-                    if let reasoning = message.reasoning, !reasoning.isEmpty {
-                        ReasoningDisclosure(text: reasoning, seconds: message.thoughtFor, live: isStreaming && message.content.isEmpty)
+                    // While it thinks that line is also the status, so the dots stay away.
+                    let reasoning = message.reasoning ?? ""
+                    let since = message.content.isEmpty ? model.thinking[message.id] : nil
+                    if !reasoning.isEmpty {
+                        ReasoningDisclosure(text: reasoning, seconds: message.thoughtFor, since: since)
+                            .padding(.leading, 4)
                     }
-                    Group {
+                    if reasoning.isEmpty || since == nil || message.isError { Group {
                         if message.isError {
                             VStack(alignment: .leading, spacing: 8) {
                                 Label {
@@ -113,7 +114,7 @@ struct MessageBubble: View, Equatable {
                                 }
                                 .foregroundStyle(Theme.danger)
                                 if isLast, let flow = flowActions, flow.canRegenerate {
-                                    Button("Try again") { flow.onRegenerate() }
+                                    Button("Try Again") { flow.onRegenerate() }
                                         .buttonStyle(.pill)
                                 }
                             }
@@ -128,16 +129,12 @@ struct MessageBubble: View, Equatable {
                             }.equatable()
                         }
                     }
-                    .font(Theme.body)
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
-                    // Still waiting for words: the status line sits loose, without a bubble.
-                    .padding(.horizontal, message.content.isEmpty && !message.isError ? 4 : 15)
-                    .padding(.vertical, 10)
-                    .background(
-                        message.content.isEmpty && !message.isError ? Color.clear : Theme.raised,
-                        in: RoundedRectangle(cornerRadius: Theme.bubbleRadius, style: .continuous)
-                    )
+                    .replySurface(framed: framed, waiting: message.content.isEmpty && !message.isError)
+                    // Beside the bubble, in the space the reading width leaves after it.
+                    .actionsBeside(.trailing, shown: (hovering || picking || showsActions)
+                        && !isStreaming && !message.isError && !message.content.isEmpty) {
+                        MessageActions(message: message, isLast: isLast, picking: $picking)
+                    }
                     // No wider than the cards around it, so the right edges agree.
                     .frame(maxWidth: Theme.cardWidth, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -156,22 +153,7 @@ struct MessageBubble: View, Equatable {
                             ReactionBadges(message: message).offset(x: 10, y: 16)
                         }
                     }
-                    .padding(.bottom, message.reactions == nil ? 0 : Theme.reactionRoom)
-                    // The actions and the time sit in a row under the bubble that is always kept,
-                    // so showing them moves nothing and never covers the words. The row is
-                    // empty until the pointer comes: a hidden one under every bubble was rebuilt
-                    // with each piece of a streaming reply.
-                    if !message.isError, !message.content.isEmpty {
-                        Color.clear
-                            .frame(height: Theme.actionRow)
-                            .overlay(alignment: .leading) {
-                                if (hovering || picking) && !isStreaming {
-                                    MessageActions(message: message, isLast: isLast, picking: $picking)
-                                        .fixedSize()
-                                        .transition(.opacity)
-                                }
-                            }
-                    }
+                    .padding(.bottom, message.reactions == nil ? 0 : Theme.reactionRoom) }
                 }
                 Spacer(minLength: 40)
             }
@@ -184,21 +166,22 @@ struct MessageBubble: View, Equatable {
     /// The person's own text with each @mention and /command set in the reference style.
     /// Teammate names are matched whole, so "@Equipo de Marketing" lights up as one.
     /// A teammate's @mention also links to it, so resting on it opens its card as in replies.
-    static func highlightingReferences(_ text: String, teammates: [Agent] = [], root: URL? = nil) -> AttributedString {
+    static func highlightingReferences(_ text: String, teammates: [Agent] = [], root: URL? = nil, accentTint: Tint? = nil) -> AttributedString {
         // Asked for on every redraw of the bubble, hover included: kept like the replies' Markdown.
-        let key = "you\u{3}" + mentionStyle(teammates) + teammates.map(\.id.uuidString).joined() + rootKey(root)
+        let tintKey = accentTint?.rawValue ?? "none"
+        let key = "you\u{3}" + tintKey + "\u{3}" + mentionStyle(teammates) + teammates.map(\.id.uuidString).joined() + rootKey(root)
         return RenderCache.inline(text, key: key) {
-            referencesMarked(text, teammates: teammates).linkingFiles(in: root)
+            referencesMarked(text, teammates: teammates, accentTint: accentTint).linkingFiles(in: root)
         }
     }
 
-    private static func referencesMarked(_ text: String, teammates: [Agent]) -> AttributedString {
+    private static func referencesMarked(_ text: String, teammates: [Agent], accentTint: Tint? = nil) -> AttributedString {
         var string = AttributedString(text)
         func mark(_ range: Range<String.Index>, link: URL? = nil) {
             guard let lower = AttributedString.Index(range.lowerBound, within: string),
                   let upper = AttributedString.Index(range.upperBound, within: string) else { return }
-            string[lower..<upper].font = Theme.bodyEmphasis
-            string[lower..<upper].foregroundColor = Theme.referenceOnUser
+            string[lower..<upper].font = Theme.Prose.emphasis
+            string[lower..<upper].foregroundColor = Theme.referenceOnUser(for: accentTint)
             if let link { string[lower..<upper].link = link }
         }
         var covered: [Range<String.Index>] = []
@@ -230,9 +213,14 @@ struct MessageBubble: View, Equatable {
         RenderCache.inline(text, key: "") {
             let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
             var string = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
-            for run in string.runs where run.inlinePresentationIntent?.contains(.code) == true {
-                string[run.range].font = Theme.codeFont
-                string[run.range].backgroundColor = Theme.inlineCode
+            for run in string.runs {
+                if run.inlinePresentationIntent?.contains(.code) == true {
+                    string[run.range].font = Theme.codeFont
+                    string[run.range].backgroundColor = Theme.inlineCode
+                }
+                if run.link != nil {
+                    string[run.range].foregroundColor = Theme.reference
+                }
             }
             return string
         }
@@ -267,8 +255,9 @@ struct MessageBubble: View, Equatable {
             var searchRange = string.startIndex..<string.endIndex
             while let found = string[searchRange].range(of: "@\(name)", options: [.caseInsensitive, .diacriticInsensitive]) {
                 if string[found].foregroundColor == nil {
-                    string[found].font = Theme.bodyEmphasis
+                    string[found].font = Theme.Prose.emphasis
                     string[found].foregroundColor = Theme.mentionedYou
+                    string[found].link = TeammateLink.person
                 }
                 searchRange = found.upperBound..<string.endIndex
             }
@@ -278,7 +267,7 @@ struct MessageBubble: View, Equatable {
             var searchRange = string.startIndex..<string.endIndex
             while let found = string[searchRange].range(of: "@\(agent.name)", options: [.caseInsensitive, .diacriticInsensitive]) {
                 if string[found].foregroundColor == nil {
-                    string[found].font = Theme.bodyEmphasis
+                    string[found].font = Theme.Prose.emphasis
                     string[found].foregroundColor = Theme.tint(agent.tint)
                     // A click opens that teammate's chat, with who it is beside it.
                     string[found].link = TeammateLink.url(for: agent.id)
@@ -315,29 +304,32 @@ enum MessageClock {
     }
 }
 
-/// Under the person's own message: when it went, copy, and edit & resend.
+/// Compact hover actions beside the person’s own message.
 private struct SentActions: View {
+    @Environment(\.replyToMessage) private var reply
     @Environment(\.messageFlowActions) private var flowActions
     let message: ChatMessage
     @State private var copied = false
 
     var body: some View {
         HStack(spacing: 2) {
-            Text(MessageClock.text(message.createdAt))
-                .font(Theme.meta.monospacedDigit())
-                .foregroundStyle(Theme.tertiary)
-            Text("·").font(Theme.meta).foregroundStyle(Theme.tertiary).padding(.horizontal, 2)
-            ActionIcon(symbol: copied ? "checkmark" : "doc.on.doc", help: copied ? "Copied" : "Copy the message") {
-                Pasteboard.copy(message.content)
-                copied = true
+            if !message.content.isEmpty {
+                ActionIcon(symbol: copied ? "checkmark" : "doc.on.doc", help: copied ? "Copied" : "Copy the message") {
+                    Pasteboard.copy(message.content)
+                    copied = true
+                }
+                .settles($copied, to: false, after: 1.4)
             }
-            .settles($copied, to: false, after: 1.4)
-            if let flow = flowActions, !flow.isStreaming {
+            if let reply {
+                ActionIcon(symbol: "arrowshape.turn.up.left", help: "Reply") { reply(message) }
+            }
+            if let flow = flowActions, !flow.isStreaming, message.routineID == nil, message.author == nil {
                 ActionIcon(symbol: "pencil", help: "Edit and resend") {
                     flow.onEdit(message)
                 }
             }
         }
+        .help(MessageClock.text(message.createdAt))
     }
 }
 
@@ -354,7 +346,7 @@ private struct ActionIcon: View {
                 .font(Theme.Glyph.messageAction)
                 .foregroundStyle(hovering ? Theme.text : Theme.secondary)
                 .frame(width: 26, height: 26)
-                .background(hovering ? Theme.hover : .clear, in: Circle())
+                .background(Theme.hover.shown(when: hovering), in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(PressableStyle())
@@ -366,13 +358,53 @@ private struct ActionIcon: View {
     }
 }
 
-/// Quiet actions beside a reply, shown on hover: copy, react, reply, its timeline.
 extension View {
+    /// Actions in the free space beside a bubble, level with its last line, mounted only while
+    /// shown. A narrow conversation has no such space after a reply: there they sit on the
+    /// bubble's top corner, over the gap above it.
+    func actionsBeside<Actions: View>(
+        _ edge: HorizontalEdge, shown: Bool, @ViewBuilder actions: @escaping () -> Actions
+    ) -> some View {
+        modifier(ActionsBeside(edge: edge, shown: shown, actions: actions))
+    }
+
     /// Hover over the whole row, margins included, that lets go only after the pointer has been
     /// away a moment: the actions beside a bubble sit past its edge, and crossing to them must
     /// not hide them.
     func lingeringHover(_ hovering: Binding<Bool>) -> some View {
         modifier(LingeringHover(hovering: hovering))
+    }
+}
+
+private struct ActionsBeside<Actions: View>: ViewModifier {
+    @Environment(\.narrowConversation) private var narrow
+    let edge: HorizontalEdge
+    let shown: Bool
+    @ViewBuilder let actions: () -> Actions
+
+    func body(content: Content) -> some View {
+        if edge == .trailing, narrow {
+            content.overlay(alignment: .topTrailing) {
+                if shown {
+                    actions().fixedSize()
+                        .background(Theme.canvas, in: Capsule())
+                        .overlay { Capsule().strokeBorder(Theme.hairlineStrong).allowsHitTesting(false) }
+                        .offset(x: -8, y: -16)
+                        .transition(.opacity)
+                }
+            }
+        } else {
+            let leading = edge == .leading
+            content.overlay(alignment: leading ? .bottomLeading : .bottomTrailing) {
+                if shown {
+                    // Takes no width at the bubble's edge, so all of it falls outside.
+                    actions().fixedSize()
+                        .frame(width: 0, alignment: leading ? .trailing : .leading)
+                        .offset(x: leading ? -Theme.actionGap : Theme.actionGap, y: -5)
+                        .transition(.opacity)
+                }
+            }
+        }
     }
 }
 
@@ -397,14 +429,23 @@ private struct LingeringHover: ViewModifier {
     }
 }
 
+/// Beside a reply on hover: copy, react, reply, and the rest in a menu with their names.
 struct MessageActions: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.narrowConversation) private var narrow
     @Environment(\.replyToMessage) private var reply
     @Environment(\.messageFlowActions) private var flowActions
     let message: ChatMessage
     var isLast = false
+    /// A room's bubbles leave less space after them: there the menu says the time.
+    var showsTime = true
     @Binding var picking: Bool
     @State private var copied = false
+
+    private var regenerate: (@MainActor () -> Void)? {
+        guard isLast, let flow = flowActions, flow.canRegenerate else { return nil }
+        return flow.onRegenerate
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -423,24 +464,15 @@ struct MessageActions: View {
             if let reply {
                 action("arrowshape.turn.up.left", help: "Reply") { reply(message) }
             }
-            action(message.isPinned ? "pin.slash" : "pin", help: message.isPinned ? "Unpin" : "Pin message") {
-                model.togglePinMessage(message.id)
-            }
-            ForwardMessageMenu(message: message)
-            if isLast, let flow = flowActions, flow.canRegenerate {
-                action("arrow.clockwise", help: "Try again") { flow.onRegenerate() }
-            }
-            // Kept for this session's latest answers only (ADR 0046).
-            if let timeline = model.timelines.timeline(containing: message.id) {
-                action("chart.bar.xaxis", help: "How this answer went") { model.shownTimelineID = timeline.id }
-            }
+            MoreMessageMenu(message: message, regenerate: regenerate)
             // When it was said, in the person's own clock, only while the pointer is here.
-            Text(MessageClock.text(message.createdAt))
-                .font(Theme.meta.monospacedDigit())
-                .foregroundStyle(Theme.tertiary)
-                .padding(.horizontal, 6)
+            if showsTime, !narrow {
+                Text(MessageClock.text(message.createdAt))
+                    .font(Theme.meta.monospacedDigit())
+                    .foregroundStyle(Theme.tertiary)
+                    .padding(.horizontal, 4)
+            }
         }
-        .padding(.leading, 4)
     }
 
     private func action(_ symbol: String, help: String, perform: @escaping () -> Void) -> some View {
@@ -449,10 +481,12 @@ struct MessageActions: View {
     }
 }
 
-/// Forwards a reply into another teammate's chat or room as a clean attributed quote in its draft.
-private struct ForwardMessageMenu: View {
+/// The less frequent actions of a reply: try again, pin, how it went, and forwarding it into another
+/// teammate's chat or room as a clean attributed quote in its draft.
+private struct MoreMessageMenu: View {
     @Environment(AppModel.self) private var model
     let message: ChatMessage
+    let regenerate: (@MainActor () -> Void)?
     @State private var hovering = false
 
     private var sourceName: String {
@@ -465,89 +499,172 @@ private struct ForwardMessageMenu: View {
     var body: some View {
         let targets = model.agents.filter { !$0.isHidden && $0.id != model.selectedAgentID }
         let rooms = model.roomList.filter { $0.id != model.selectedRoomID }
-        if !targets.isEmpty || !rooms.isEmpty {
-            Menu {
-                if !targets.isEmpty {
-                    Section("Teammates") {
-                        ForEach(targets) { target in
-                            Button(target.name) {
-                                model.forwardMessage(message, from: sourceName, toAgent: target.id)
-                            }
-                        }
-                    }
+        Menu {
+            Section(MessageClock.text(message.createdAt)) {
+                if let regenerate {
+                    Button("Try Again", systemImage: "arrow.clockwise", action: regenerate)
                 }
-                if !rooms.isEmpty {
-                    Section("Rooms") {
-                        ForEach(rooms) { room in
-                            Button(room.name) {
-                                model.forwardMessage(message, from: sourceName, toRoom: room.id)
-                            }
-                        }
-                    }
+                Button(message.isPinned ? "Unpin" : "Pin", systemImage: message.isPinned ? "pin.slash" : "pin") {
+                    model.togglePinMessage(message.id)
                 }
-            } label: {
-                Image(systemName: "arrowshape.turn.up.right")
-                    .font(Theme.Glyph.messageAction)
-                    .foregroundStyle(hovering ? Theme.text : Theme.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(hovering ? Theme.hover : .clear, in: Circle())
-                    .contentShape(Circle())
+                // Kept for this session's latest answers only (ADR 0046).
+                if let timeline = model.timelines.timeline(containing: message.id) {
+                    Button("How This Answer Went", systemImage: "chart.bar.xaxis") { model.shownTimelineID = timeline.id }
+                }
             }
-            .menuStyle(.button)
-            .buttonStyle(.quiet)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .onHover { hovering = $0 }
-            .animation(Theme.quick, value: hovering)
-            .clickable()
-            .help("Forward to another teammate or room")
-            .accessibilityLabel("Forward message")
+            if !targets.isEmpty || !rooms.isEmpty {
+                Menu("Forward To", systemImage: "arrowshape.turn.up.right") {
+                    if !targets.isEmpty {
+                        Section("Teammates") {
+                            ForEach(targets) { target in
+                                Button(target.name) { model.forwardMessage(message, from: sourceName, toAgent: target.id) }
+                            }
+                        }
+                    }
+                    if !rooms.isEmpty {
+                        Section("Rooms") {
+                            ForEach(rooms) { room in
+                                Button(room.name) { model.forwardMessage(message, from: sourceName, toRoom: room.id) }
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(Theme.Glyph.messageAction)
+                .foregroundStyle(hovering ? Theme.text : Theme.secondary)
+                .frame(width: 26, height: 26)
+                .background(Theme.hover.shown(when: hovering), in: Circle())
+                .contentShape(Circle())
         }
+        .menuStyle(.button)
+        .buttonStyle(.quiet)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .animation(Theme.quick, value: hovering)
+        .clickable()
+        .help("More")
+        .accessibilityLabel("More actions for this message")
     }
 }
 
 /// A message another teammate sent to this one: on the asking side, signed with its face and
-/// the time. The signature opens the sender's chat, where the whole exchange is.
+/// the time. Clicking opens the read-only exchange when available, or the sender's chat.
 struct TeammateMessage: View {
     @Environment(AppModel.self) private var model
     let message: ChatMessage
     let author: Agent?
+    let recipientID: UUID
+    @State private var showsExchange = false
+    @State private var hovering = false
+
+    private var hasExchange: Bool {
+        guard let sender = author?.id, let card = message.handoffOriginID else { return false }
+        return model.exchangeCard(card, from: sender, to: recipientID) != nil
+    }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            Spacer(minLength: 120)
-            VStack(alignment: .trailing, spacing: 4) {
-                Button {
-                    if let author { model.selectedAgentID = author.id }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(author.map { "From \($0.name)" } ?? "From a teammate")
-                        Text("·")
-                        Text(MessageClock.text(message.createdAt))
-                        if author != nil { Image(systemName: "arrow.up.forward").font(Theme.Glyph.forwarded) }
-                    }
-                    .font(Theme.meta)
-                    .foregroundStyle(Theme.tertiary)
+        if hasExchange, let author {
+            Button { showsExchange = true } label: {
+                HStack(spacing: 6) {
+                    Text("Message from")
+                        .font(Theme.rowDetail)
+                        .foregroundStyle(Theme.tertiary)
+                    AgentAvatar(agent: author, size: 17, mood: .idle)
+                    Text(author.name)
+                        .font(Theme.rowDetail.weight(.medium))
+                        .foregroundStyle(hovering ? Theme.text : Theme.secondary)
+                        .lineLimit(1)
                 }
-                .buttonStyle(PressableStyle())
-                .disabled(author == nil)
-                .help(author.map { "Open \($0.name)'s chat" } ?? "")
-                Text(message.content)
-                    .font(Theme.body)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(Theme.hover.shown(when: hovering), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.quiet)
+            .onHover { hovering = $0 }
+            .animation(Theme.quick, value: hovering)
+            .clickable()
+            .help("View exchange with \(author.name)")
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 2)
+            .sheet(isPresented: $showsExchange) {
+                if let card = message.handoffOriginID {
+                    HandoffExchange(cardID: card, senderID: author.id, recipientID: recipientID)
+                }
+            }
+        } else {
+            let agents = model.agents
+            let style = MessageBubble.mentionStyle(agents)
+            HStack(alignment: .bottom, spacing: 8) {
+                Spacer(minLength: 120)
+                VStack(alignment: .trailing, spacing: 4) {
+                    Button {
+                        if let author { model.selectedAgentID = author.id }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(author.map { "From \($0.name)" } ?? "From a teammate")
+                            Text("·")
+                            Text(MessageClock.text(message.createdAt))
+                            if author != nil {
+                                Image(systemName: "arrow.up.forward")
+                                    .font(Theme.Glyph.forwarded)
+                            }
+                        }
+                        .font(Theme.meta)
+                        .foregroundStyle(hovering && author != nil ? Theme.text : Theme.tertiary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.hover.shown(when: hovering && author != nil), in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableStyle())
+                    .disabled(author == nil)
+                    .onHover { hovering = $0 }
+                    .animation(Theme.quick, value: hovering)
+                    .clickable(author != nil)
+                    .help(author.map { "Open \($0.name)’s chat" } ?? "")
+                    RichTextView(text: message.content, style: style) {
+                        MessageBubble.markdown($0, mentioning: agents)
+                    }
+                    .equatable()
+                    .font(Theme.Prose.body)
                     .foregroundStyle(Theme.text)
                     .lineSpacing(3)
                     .textSelection(.enabled)
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 9)
+                    .padding(.horizontal, Theme.Prose.insetX)
+                    .padding(.vertical, Theme.Prose.insetY)
                     .background(
                         RoundedRectangle(cornerRadius: Theme.bubbleRadius, style: .continuous)
                             .strokeBorder(Theme.hairlineStrong, lineWidth: 1)
                     )
-            }
-            if let author {
-                AgentAvatar(agent: author, size: 22)
-                    .padding(.bottom, 4)
+                }
+                if let author {
+                    AgentAvatar(agent: author, size: 22)
+                        .padding(.bottom, 4)
+                }
             }
         }
+    }
+}
+
+extension View {
+    /// Framed content draws its own edges. While the reply is empty the status sits on the canvas.
+    func replySurface(framed: Bool, waiting: Bool) -> some View {
+        font(Theme.Prose.body)
+            .lineSpacing(Theme.Prose.line)
+            .textSelection(.enabled)
+            .padding(.horizontal, framed ? 0 : waiting ? Theme.Prose.looseInset : Theme.Prose.insetX)
+            .padding(.vertical, framed ? Theme.Prose.looseInset : Theme.Prose.insetY)
+            .background {
+                if !framed && !waiting {
+                    let shape = RoundedRectangle(cornerRadius: Theme.bubbleRadius, style: .continuous)
+                    shape.fill(Theme.Prose.surface)
+                        .overlay(shape.strokeBorder(Theme.Prose.border, lineWidth: 1))
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }

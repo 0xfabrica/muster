@@ -117,10 +117,19 @@ public enum ToolOutput {
     public static func bounded(
         _ text: String, tool: String, spill: ToolSpill, at date: Date = .now
     ) -> String {
-        guard text.count > inlineLimit else { return text }
-        let omitted = text.count - headLimit - tailLimit
-        let head = String(text.prefix(headLimit))
-        let tail = String(text.suffix(tailLimit))
+        let prepared = tool == "run_command" ? cleanCommandOutput(text) : text
+        guard prepared.count > inlineLimit else { return prepared }
+        // A list keeps every item with its long texts shortened, rather than its first items whole.
+        if let digest = LeanJSON.digest(prepared, limit: inlineLimit), let name = spill.save(text, tool: tool, at: date) {
+            return """
+            \(digest)
+
+            [… long texts were shortened. The whole output is saved as `\(name)`, one item a line; use read_output with that name, offset and limit to see one in full.]
+            """
+        }
+        let omitted = prepared.count - headLimit - tailLimit
+        let head = String(prepared.prefix(headLimit))
+        let tail = String(prepared.suffix(tailLimit))
         guard let name = spill.save(text, tool: tool, at: date) else {
             return "\(head)\n\n[… \(omitted) characters left out; the full output could not be saved …]\n\n\(tail)"
         }
@@ -131,5 +140,88 @@ public enum ToolOutput {
 
         \(tail)
         """
+    }
+
+    /// What a card keeps of a long output: it is saved with the chat, so never the whole of it.
+    public static func forCard(_ text: String) -> String {
+        guard text.count > inlineLimit else { return text }
+        return LeanJSON.digest(text, limit: inlineLimit) ?? Retention.headTail(text, limit: inlineLimit)
+    }
+
+    /// Strips terminal ANSI escape codes, collapses `\r` progress overwrite frames, and compacts
+    /// long runs of repetitive compiler/download lines so real diagnostics stay visible (ADR 0071).
+    public static func cleanCommandOutput(_ text: String) -> String {
+        let stripped = collapseCarriageReturns(stripANSI(text))
+        let lines = stripped.components(separatedBy: "\n")
+        guard lines.count > 12 else { return stripped }
+        var out: [String] = []
+        var progressRun: [String] = []
+
+        func flushProgress() {
+            if progressRun.count > 8 {
+                out.append(contentsOf: progressRun.prefix(2))
+                out.append("[… \(progressRun.count - 4) build/progress lines omitted …]")
+                out.append(contentsOf: progressRun.suffix(2))
+            } else {
+                out.append(contentsOf: progressRun)
+            }
+            progressRun.removeAll(keepingCapacity: true)
+        }
+
+        for line in lines {
+            if isNoisyProgressLine(line) {
+                progressRun.append(line)
+            } else {
+                flushProgress()
+                out.append(line)
+            }
+        }
+        flushProgress()
+        return out.joined(separator: "\n")
+    }
+
+    /// Keeps only the final rendered text on lines updated in place with carriage returns (`\r`),
+    /// such as download bars and spinners, while normalizing `\r\n` cleanly to `\n`.
+    private static func collapseCarriageReturns(_ text: String) -> String {
+        guard text.contains("\r") else { return text }
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        guard normalized.contains("\r") else { return normalized }
+        return normalized
+            .components(separatedBy: "\n")
+            .map { line -> String in
+                guard let last = line.lastIndex(of: "\r") else { return line }
+                return String(line[line.index(after: last)...])
+            }
+            .joined(separator: "\n")
+    }
+
+    private static func stripANSI(_ text: String) -> String {
+        guard text.contains("\u{1B}") else { return text }
+        return text.replacingOccurrences(
+            of: "\u{1B}\\[[0-9;?]*[ -/]*[@-~]",
+            with: "",
+            options: .regularExpression
+        )
+    }
+
+    private static func isNoisyProgressLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        // Never collapse diagnostics, test outcomes, or exit markers.
+        if lower.contains("error") || lower.contains("warning") || lower.contains("fail")
+            || lower.contains("pass") || lower.contains("[exit code:") || trimmed.contains("✘") {
+            return false
+        }
+        if trimmed.hasPrefix("[") && trimmed.contains("/") && trimmed.contains("]")
+            && (lower.contains("compil") || lower.contains("link") || lower.contains("emitt") || lower.contains("build")) {
+            return true
+        }
+        return trimmed.hasPrefix("Compiling ")
+            || trimmed.hasPrefix("Fetching ")
+            || trimmed.hasPrefix("Downloading ")
+            || trimmed.hasPrefix("Building for ")
+            || trimmed.hasPrefix("Planning build")
+            || trimmed.hasPrefix("Linking ")
     }
 }

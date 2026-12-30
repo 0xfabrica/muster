@@ -37,10 +37,13 @@ public struct MCPTool: Identifiable, Equatable, Sendable {
 public struct MCPToolResult: Equatable, Sendable {
     public var text: String
     public var isError: Bool
+    /// Pictures, videos and sounds sent as bytes, for the workspace.
+    public var media: [ReceivedMedia]
 
-    public init(text: String, isError: Bool = false) {
+    public init(text: String, isError: Bool = false, media: [ReceivedMedia] = []) {
         self.text = text
         self.isError = isError
+        self.media = media
     }
 }
 
@@ -337,24 +340,35 @@ public actor MCPClient: MCPClientProtocol {
         return (tools, body["nextCursor"]?.stringValue)
     }
 
+    /// Only a guard: what is too long for the model is cut, and saved whole, by `ToolOutput`.
+    public static let runawayLimit = 400_000
+
     /// Flattens the content blocks a `tools/call` returns into text.
-    public static func parseToolResult(_ result: JSONValue, limit: Int = 12_000) -> MCPToolResult {
+    public static func parseToolResult(_ result: JSONValue, limit: Int = runawayLimit) -> MCPToolResult {
         let body = result.objectValue ?? [:]
         var pieces: [String] = []
+        var media: [ReceivedMedia] = []
+        func keep(_ encoded: JSONValue?, _ type: JSONValue?) {
+            guard media.count < 8, let text = encoded?.stringValue, let data = Data(base64Encoded: text) else { return }
+            media.append(ReceivedMedia(mediaType: type?.stringValue ?? "", data: data))
+        }
         for item in body["content"]?.arrayValue ?? [] {
             guard let block = item.objectValue else { continue }
             switch block["type"]?.stringValue {
             case "text":
-                if let text = block["text"]?.stringValue, !text.isEmpty { pieces.append(text) }
+                if let text = block["text"]?.stringValue, !text.isEmpty { pieces.append(LeanJSON.compact(text) ?? text) }
             case "image":
+                keep(block["data"], block["mimeType"])
                 pieces.append("[image: \(block["mimeType"]?.stringValue ?? "unknown type")]")
             case "audio":
+                keep(block["data"], block["mimeType"])
                 pieces.append("[audio: \(block["mimeType"]?.stringValue ?? "unknown type")]")
             case "resource":
                 let resource = block["resource"]?.objectValue ?? [:]
                 if let text = resource["text"]?.stringValue {
-                    pieces.append(text)
+                    pieces.append(LeanJSON.compact(text) ?? text)
                 } else if let uri = resource["uri"]?.stringValue {
+                    keep(resource["blob"], resource["mimeType"])
                     pieces.append("[resource: \(uri)]")
                 }
             case "resource_link":
@@ -373,7 +387,7 @@ public actor MCPClient: MCPClientProtocol {
         if text.isEmpty { text = "(no output)" }
         // Long output keeps its start and its end; errors and totals tend to come last.
         text = Retention.headTail(text, limit: limit)
-        return MCPToolResult(text: text, isError: body["isError"]?.boolValue == true)
+        return MCPToolResult(text: text, isError: body["isError"]?.boolValue == true, media: media)
     }
 
     /// Small, readable JSON for a tool result or an approval card.

@@ -3,17 +3,42 @@ import Foundation
 
 /// Reads and operates other apps on this Mac through their accessibility tree: lists open apps,
 /// describes an app's window with a ref for each control, and clicks, types or presses keys,
-/// each behind its own card (ADR 0023, 0024).
+/// each behind its own card (ADR 0023, 0024, 0058).
 public protocol DesktopReader: Sendable {
-    /// Where the command-line tool is, or nil when the person has not installed it.
+    /// Which backend implements this reader.
+    var backendKind: DesktopBackendKind { get }
+    /// The capabilities this backend supports. Unsupported capabilities fail closed.
+    var capabilities: DesktopCapabilities { get }
+    /// Structured readiness, separating external CLI installation from Accessibility permission.
+    func availability() -> DesktopAvailability
+    /// Where the legacy command-line tool is, or nil when not installed or not required by this backend.
     func toolURL() -> URL?
-    /// Whether macOS lets Muster (and so the tool it starts) read other apps.
+    /// Whether macOS lets Muster (and so any helper it starts) read other apps.
     func isTrusted() -> Bool
     func openApps() async throws -> [String]
     /// The app's front window: an indented outline of roles and names, and the refs that name its controls.
     func look(at app: String) async throws -> DesktopWindow
     /// Carries out one step and returns what the tool reported.
     func act(_ action: DesktopAction) async throws -> String
+}
+
+public extension DesktopReader {
+    var backendKind: DesktopBackendKind { .legacyCLI }
+    var capabilities: DesktopCapabilities { [.listApps, .observeAX, .actAX] }
+    func toolURL() -> URL? { nil }
+
+    func availability() -> DesktopAvailability {
+        if backendKind == .legacyCLI, toolURL() == nil {
+            return .missingTool(
+                name: "agent-desktop",
+                message: DesktopError.notInstalled.localizedDescription
+            )
+        }
+        guard isTrusted() else {
+            return .missingAccessibilityPermission(message: DesktopError.notTrusted.localizedDescription)
+        }
+        return .ready(backend: backendKind, capabilities: capabilities)
+    }
 }
 
 /// One look at an app's window. Refs are only good for the snapshot that made them.
@@ -62,12 +87,14 @@ public enum DesktopAction: Equatable, Sendable {
 public enum DesktopError: LocalizedError, Equatable {
     case notInstalled
     case notTrusted
+    case unsupportedCapability(String)
     case failed(String)
 
     public var errorDescription: String? {
         switch self {
         case .notInstalled: "agent-desktop is not installed. Install it in Settings ▸ Mac apps ▸ Other apps."
         case .notTrusted: "Muster is not allowed to read other apps. Turn it on in System Settings ▸ Privacy & Security ▸ Accessibility."
+        case let .unsupportedCapability(capability): "This Other apps backend does not support \(capability)."
         case let .failed(message): message
         }
     }
@@ -197,10 +224,12 @@ public enum DesktopOutput {
             let value = (node["value"] as? String).map { String($0.prefix(120)) } ?? ""
             let children = node["children"] as? [[String: Any]] ?? []
             // Unnamed groups only add depth; their children carry the meaning.
-            let says = !name.isEmpty || !value.isEmpty || children.isEmpty
+            let says = depth == 0 || !name.isEmpty || !value.isEmpty
             var next = depth
             // "@s8f3k2p9:e8" → "e8": the snapshot is Muster's to remember, not the model's.
             let ref = (node["ref_id"] as? String)?.split(separator: ":").last.map(String.init)
+            let truncationNote = "… (the window has more; this is the first part)"
+            let contentLimit = max(1, limit - truncationNote.count - 1)
             if says || ref != nil {
                 var line = String(repeating: "  ", count: depth) + role
                 if !name.isEmpty { line += " “\(name)”" }
@@ -209,7 +238,7 @@ public enum DesktopOutput {
                     controls[ref] = name.isEmpty ? role : "\(role) “\(name)”"
                     line += " [\(ref)]"
                 }
-                if length + line.count > limit {
+                if length + line.count + 1 > contentLimit {
                     cut = true
                     return
                 }

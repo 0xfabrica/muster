@@ -28,7 +28,7 @@ esac
 app=build/Muster.app
 dmg="build/Muster-$VERSION.dmg"
 
-echo "Building $VERSION…"
+echo "Building ${VERSION}…"
 # Without a Developer ID, bundle.sh signs with "Muster Development" (scripts/dev-signing.sh).
 # Keep ~/Library/Developer/Muster backed up: a new identity makes macOS treat an update as
 # another app and ask for every Keychain item again.
@@ -43,7 +43,7 @@ if $developer_id; then
 fi
 codesign --verify --deep --strict --verbose=2 "$app"
 
-echo "Packing $dmg…"
+echo "Packing ${dmg}…"
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 cp -R "$app" "$staging/"

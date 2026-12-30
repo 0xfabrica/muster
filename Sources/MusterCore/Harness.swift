@@ -31,10 +31,17 @@ public enum ProjectCheck {
             if file.fileExists(atPath: folder.appendingPathComponent("scripts/test.sh").path) {
                 return "./scripts/test.sh"
             }
+            var isDir: ObjCBool = false
+            if file.fileExists(atPath: folder.appendingPathComponent("Tests").path, isDirectory: &isDir), isDir.boolValue {
+                return "swift test"
+            }
             return "swift build"
         }
         if file.fileExists(atPath: folder.appendingPathComponent("Cargo.toml").path) {
             return "cargo test"
+        }
+        if file.fileExists(atPath: folder.appendingPathComponent("go.mod").path) {
+            return "go test ./..."
         }
         if file.fileExists(atPath: folder.appendingPathComponent("package.json").path),
            let data = try? Data(contentsOf: folder.appendingPathComponent("package.json")),
@@ -42,7 +49,23 @@ public enum ProjectCheck {
            let object = raw as? [String: Any],
            let scripts = object["scripts"] as? [String: Any],
            let test = scripts["test"] as? String, !test.isEmpty {
+            if file.fileExists(atPath: folder.appendingPathComponent("pnpm-lock.yaml").path) {
+                return "pnpm test"
+            }
+            if file.fileExists(atPath: folder.appendingPathComponent("bun.lock").path)
+                || file.fileExists(atPath: folder.appendingPathComponent("bun.lockb").path) {
+                return "bun test"
+            }
+            if file.fileExists(atPath: folder.appendingPathComponent("yarn.lock").path) {
+                return "yarn test"
+            }
             return "npm test"
+        }
+        if isPythonTestProject(in: folder, file: file) {
+            if file.fileExists(atPath: folder.appendingPathComponent("uv.lock").path) {
+                return "uv run pytest"
+            }
+            return "pytest"
         }
         if let makefile = try? String(contentsOf: folder.appendingPathComponent("Makefile"), encoding: .utf8),
            makefile.split(separator: "\n").contains(where: { $0.hasPrefix("test:") }) {
@@ -50,23 +73,211 @@ public enum ProjectCheck {
         }
         return nil
     }
+
+    private static func isPythonTestProject(in folder: URL, file: FileManager) -> Bool {
+        if file.fileExists(atPath: folder.appendingPathComponent("pytest.ini").path) {
+            return true
+        }
+        let pyproject = folder.appendingPathComponent("pyproject.toml")
+        guard file.fileExists(atPath: pyproject.path) else { return false }
+        var isDir: ObjCBool = false
+        if file.fileExists(atPath: folder.appendingPathComponent("tests").path, isDirectory: &isDir), isDir.boolValue {
+            return true
+        }
+        if let text = try? String(contentsOf: pyproject, encoding: .utf8),
+           text.localizedCaseInsensitiveContains("pytest") {
+            return true
+        }
+        return false
+    }
 }
 
-/// Watches for the same tool call coming back with nothing new. It never blocks: after a few
-/// identical calls it says so, and the model decides whether to change approach or stop (ADR 0033).
+/// Deterministic post-tool middleware inside the answer loop (ADR 0071). Costs zero always-on
+/// system prompt tokens and catches recurring coding and async media-generation traps the moment
+/// they happen.
+public enum ToolLoopHooks {
+    private static let readOnlyShellCommands: Set<String> = [
+        "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "find", "ls", "sed",
+    ]
+
+    private static let pendingStates: Set<String> = [
+        "queued", "in_queue", "pending", "processing", "in_progress", "submitted", "running",
+    ]
+    private static let jobMarkers = ["\"status_url\"", "\"generation_id\"", "\"request_id\""]
+
+    private static let finishedMediaMarkers: [String] = [
+        ".mp4", ".mov", ".webm", "\"video_url\"", "\"video\":",
+    ]
+
+    private static let mediaAuthOrBillingMarkers: [String] = [
+        "insufficient", "out of credits", "payment required", "http 402",
+        "quota exceeded", "rate limit", "unauthorized", "invalid token", "http 401",
+    ]
+
+    /// Returns a short, actionable hint for the next step when a tool result shows a recurring
+    /// mechanical failure or async media trap; otherwise nil.
+    public static func postToolHint(for call: ToolCall, result: String) -> String? {
+        if call.name == "read_file", result.hasPrefix("Error:") {
+            let lower = result.lowercased()
+            if lower.contains("not found") || lower.contains("no such file") || lower.contains("does not exist") {
+                return "Use find_files or list_files to confirm the exact path before calling read_file again."
+            }
+            return nil
+        }
+
+        if call.name == "edit_file", result.hasPrefix("Error:") {
+            let lower = result.lowercased()
+            if lower.contains("not found") || lower.contains("did not match")
+                || lower.contains("more than once") || lower.contains("multiple") {
+                return "Read the exact target lines with read_file (using offset and limit) and include enough surrounding lines in old_text before retrying edit_file."
+            }
+            return nil
+        }
+
+        if call.name == "run_command" {
+            if let command = commandArgument(from: call.arguments),
+               !result.hasPrefix("Error:"),
+               isSimpleFileReadCommand(command) {
+                return "Use read_file, search_files, find_files or list_files instead of shell read commands so files show cleanly without extra approvals."
+            }
+            if hasNonZeroExit(result) {
+                let lower = result.lowercased()
+                if lower.contains("operation not permitted") || lower.contains("sandbox-exec")
+                    || lower.contains("read-only file system") {
+                    return "That command hit the workspace sandbox fence. Stay inside the project folder, or tell the person if an outside action needs their approval."
+                }
+                if lower.contains("command not found") {
+                    return "That binary is missing from PATH. Check which tools are installed in this environment instead of repeating the same command."
+                }
+                if lower.contains("error:") || lower.contains("traceback (most recent call last)")
+                    || lower.contains("failed:") {
+                    return "Start from the first reported error in the output and fix related compiler or test errors together before re-running the check."
+                }
+            }
+            return nil
+        }
+
+        if isMediaGenerationTool(call.name) {
+            let lower = result.lowercased()
+            if result.hasPrefix("Error:") || mediaAuthOrBillingMarkers.contains(where: { lower.contains($0) }) {
+                if mediaAuthOrBillingMarkers.contains(where: { lower.contains($0) }) {
+                    return "Stop retrying this media call and tell the person whether their account needs credits or to reconnect the connector."
+                }
+                return nil
+            }
+            if call.name.lowercased().hasPrefix("canva__"), lower.contains("canva.com/design") {
+                return "Share the direct Canva design or export link clearly in your reply."
+            }
+            // Input clips and empty output fields often travel with pending jobs.
+            let payload = (try? JSONSerialization.jsonObject(with: Data(result.utf8))) as? [String: Any]
+            let status = (payload?["status"] as? String)?.lowercased()
+            if let status, ["failed", "error", "cancelled", "canceled", "expired"].contains(status) {
+                return "Report the failed generation and its reason before requesting another paid render."
+            }
+            let hasFinished = lower.contains("https://") && finishedMediaMarkers.contains { lower.contains($0) }
+            let queued = status.map { pendingStates.contains($0) }
+                ?? (pendingStates.contains { lower.contains(#""status":"\#($0)""#) || lower.contains(#""status": "\#($0)""#) }
+                    || (!hasFinished && jobMarkers.contains { lower.contains($0) }))
+            if queued {
+                return "This generation is running asynchronously. Poll its job or status id instead of submitting a duplicate paid generation."
+            }
+            if hasFinished {
+                return "Put the finished link alone on a line, as [Title](https://…/clip.mp4) or ![Title](https://…/frame.png), so it shows in the chat; note if it expires, and save the prompt sheet or download path in your workspace if this is part of a multi-shot project."
+            }
+        }
+
+        return nil
+    }
+
+    /// True when a project check command finished cleanly (exit code 0, not timed out, not Error:).
+    public static func checkPassed(_ result: String) -> Bool {
+        !result.hasPrefix("Error:") && (result == "[exit code: 0]" || result.hasSuffix("\n[exit code: 0]"))
+    }
+
+    private static func hasNonZeroExit(_ result: String) -> Bool {
+        guard let marker = result.split(separator: "\n").last else { return false }
+        return marker.hasPrefix("[exit code: ") && marker != "[exit code: 0]"
+    }
+
+    private static func commandArgument(from arguments: String) -> String? {
+        struct Args: Decodable { let command: String? }
+        return (try? JSONDecoder().decode(Args.self, from: Data(arguments.utf8)))?.command
+    }
+
+    private static func isSimpleFileReadCommand(_ raw: String) -> Bool {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("|"),
+              !trimmed.contains(">"),
+              !trimmed.contains(";")
+        else { return false }
+        // Catch `cd <folder> && cat/grep/ls …` as well as bare read commands.
+        if let range = trimmed.range(of: "&&") {
+            let prefix = trimmed[..<range.lowerBound].trimmingCharacters(in: .whitespaces)
+            let suffix = trimmed[range.upperBound...].trimmingCharacters(in: .whitespaces)
+            guard prefix.hasPrefix("cd "), !suffix.contains("&&") else { return false }
+            trimmed = suffix
+        }
+        let parts = trimmed.split(whereSeparator: \.isWhitespace)
+        guard let first = parts.first.map(String.init) else { return false }
+        if first == "sed" {
+            // Only flag read-only sed (-n / print); in-place edits are mutations.
+            return parts.contains("-n") && !parts.contains(where: { $0.hasPrefix("-i") })
+        }
+        return readOnlyShellCommands.contains(first)
+    }
+
+    private static func isMediaGenerationTool(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.hasPrefix("higgsfield__")
+            || lower.hasPrefix("picsart__")
+            || lower.hasPrefix("fal__") || lower.hasPrefix("fal_ai__")
+            || lower.hasPrefix("canva__")
+            || (lower.contains("__") && (lower.contains("video") || lower.contains("render")))
+    }
+}
+
+/// Watches for the same tool call coming back with nothing new. After a few identical calls it
+/// says so; a long run that keeps getting the same answer stops instead of spending the whole
+/// budget on it (ADR 0033, ADR 0063).
 public struct RepeatTracker: Sendable {
+    public enum Outcome: Equatable, Sendable {
+        case none
+        case reminder(String)
+        case stop(String)
+    }
+
+    /// Same call and same answer this many times is not work, it is a loop.
+    static let stopIdentical = 6
+    /// Arguments that differ only by digits can be a real sequence (chunks, pages), so they get
+    /// more room before the same answer to all of them counts as stuck.
+    static let stopSimilar = 25
+
     private var lastKey: String?
     private var count = 0
     private var reminders = 0
+    private var lastShape: String?
+    private var shapeCount = 0
+    private var sameAnswers = 0
+    private var lastResult: UInt64?
 
     public init() {}
 
     /// Calls that talk to the person or change state on their behalf are never "stuck".
     static let excluded: Set<String> = ["ask_teammate", "ask_choices", "update_plan", "remember", "forget"]
 
-    public mutating func reminder(for call: ToolCall) -> String? {
-        guard !Self.excluded.contains(call.name) else { return nil }
+    /// Call this once per tool result. A reminder lets the model change approach; a stop is the
+    /// end of the answer, with a plain line saying why.
+    public mutating func observe(_ call: ToolCall, result: String) -> Outcome {
+        guard !Self.excluded.contains(call.name) else { return .none }
         let key = Self.key(name: call.name, arguments: call.arguments)
+        let result = Self.fingerprint(result)
+        let nothingNew = result == lastResult
+        lastResult = result
+        let shape = key.replacingOccurrences(of: "[0-9]+", with: "#", options: .regularExpression)
+        shapeCount = shape == lastShape && nothingNew ? shapeCount + 1 : 1
+        lastShape = shape
+        sameAnswers = key == lastKey && nothingNew ? sameAnswers + 1 : 1
         if key == lastKey {
             count += 1
         } else {
@@ -74,23 +285,50 @@ public struct RepeatTracker: Sendable {
             count = 1
             reminders = 0
         }
+
+        // Same call, same answer: the loop has nothing new to show the model.
+        if sameAnswers >= Self.stopIdentical {
+            return .stop("""
+            I stopped because I called `\(call.name)` with the same input \(sameAnswers) times in a row and \
+            got the same result every time. Nothing was changing, so I did not want to spend the rest \
+            of this answer repeating it. Try rephrasing the request, or ask me to try a different approach.
+            """)
+        }
+        // Inputs that differ only by digits, all with one answer: a sequence that found nothing,
+        // such as pages past the end. It gets more room, because the next one could be different.
+        if shapeCount >= Self.stopSimilar {
+            return .stop("""
+            I stopped because I called `\(call.name)` with nearly the same input \(shapeCount) times \
+            in a row and got the same result every time. Try rephrasing the request, or ask me to try a different approach.
+            """)
+        }
         switch count {
         case 3 where reminders == 0:
             reminders = 1
-            return """
+            return .reminder("""
             You have called `\(call.name)` with the same arguments 3 times. Read the last result \
             before calling it again; if nothing changed, try different arguments or another tool, \
             or say what is blocking you.
-            """
+            """)
         case 5 where reminders == 1:
             reminders = 2
-            return """
+            return .reminder("""
             `\(call.name)` has now been called 5 times with the same arguments and is not making \
             progress. Do not repeat it: choose a different action, or stop and say what is blocked.
-            """
+            """)
         default:
-            return nil
+            return .none
         }
+    }
+
+    /// A process-stable fingerprint: the same text gives the same number in every run.
+    static func fingerprint(_ text: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return hash
     }
 
     /// One key for "the same call": the tool, then its arguments with keys in a fixed order.

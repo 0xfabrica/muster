@@ -127,13 +127,84 @@ public struct Suggestion: Identifiable, Equatable, Sendable {
 }
 
 /// Where the person is typing.
-public enum ComposerPlace: Equatable, Sendable {
+public enum ComposerPlace: Hashable, Sendable {
     case chat(UUID)
     case room(UUID)
 }
 
+public struct ComposerSelection: Equatable, Sendable {
+    public var replyID: UUID?
+    public var chips: [Suggestion] = []
+    public var picked: [Suggestion] = []
+    public var failedFiles: [String] = []
+
+    public init() {}
+
+    /// Selecting a skill through / and + produces the same removable chip.
+    public mutating func addSkill(_ item: Suggestion, replacingTokenIn text: String) -> String {
+        guard case .skill = item.reference, let token = ComposerToken.current(in: text),
+              token.trigger == .command else { return text }
+        includeSkill(item)
+        return String(text.dropLast(token.query.count + 1))
+    }
+
+    public mutating func includeSkill(_ item: Suggestion) {
+        guard case .skill = item.reference, !chips.contains(where: { $0.reference == item.reference }) else { return }
+        chips.append(item)
+    }
+
+    public func references(in text: String) -> [Reference] {
+        let inline = picked.filter { !$0.insert.isEmpty && text.contains($0.insert) }
+        var seen = Set<Reference>()
+        return (chips + inline).map(\.reference).filter { seen.insert($0).inserted }
+    }
+}
+
 extension AppModel {
-    /// Most rows the menu offers at once.
+    public subscript(composer place: ComposerPlace) -> ComposerSelection {
+        get { composerSelections[place] ?? ComposerSelection() }
+        set { composerSelections[place] = newValue == ComposerSelection() ? nil : newValue }
+    }
+
+    /// Keep only the ID in the draft. A removed message cannot survive as a stale quote.
+    public func replyTarget(in place: ComposerPlace) -> ChatMessage? {
+        guard let id = composerSelections[place]?.replyID else { return nil }
+        switch place {
+        case .chat(let agentID): return message(id, in: agentID)
+        case .room(let roomID): return room(roomID)?.messages.last { $0.id == id }
+        }
+    }
+
+    /// Keep successful imports even if another file in the same drop is unavailable.
+    @discardableResult
+    public func attachFiles(_ sources: [URL], in place: ComposerPlace) -> [String] {
+        let owner: UUID? = switch place {
+        case .chat(let id): agent(id)?.id
+        case .room(let id): room(id)?.hostID
+        }
+        guard let owner else {
+            let failures = sources.map(\.lastPathComponent)
+            self[composer: place].failedFiles = failures
+            return failures
+        }
+        var failed: [String] = []
+        var selection = self[composer: place]
+        for source in sources {
+            do {
+                let reference = try importFile(source, for: owner)
+                selection.chips.append(Suggestion(reference: reference, title: source.lastPathComponent, detail: "", insert: ""))
+            } catch {
+                failed.append(source.lastPathComponent)
+            }
+        }
+        selection.failedFiles = failed
+        self[composer: place] = selection
+        return failed
+    }
+}
+
+extension AppModel {
+    /// Maximum number of mention suggestions. Slash results scroll instead.
     public static let suggestionLimit = 8
     /// Longest attached file, in characters.
     public static let attachmentLimit = 12_000
@@ -168,12 +239,10 @@ extension AppModel {
                 )
             }
         case .command:
-            found += skills.filter { matches($0.id, $0.name, $0.summary) }.map {
-                Suggestion(reference: .skill($0.id), title: $0.name, detail: $0.summary, insert: "/" + $0.id)
-            }
-            found += availableSlashCommands(in: place)
-                .filter { matches($0.rawValue, $0.title, $0.detail) }
-                .map { Suggestion(reference: .slashCommand($0), title: $0.title, detail: $0.detail, insert: $0.insert) }
+            // Mid-sentence, only offer skills. An action must never consume the existing draft.
+            let actions = text.trimmingCharacters(in: .whitespacesAndNewlines) == "/" + token.query
+                ? composerItems(.commands, in: place) : []
+            return Suggestion.matching(composerItems(.skills, in: place) + actions, query: needle)
         }
         return Array(found.prefix(Self.suggestionLimit))
     }
@@ -211,6 +280,9 @@ extension AppModel {
     /// Copies a file from the Mac into the teammate's workspace, under Attachments, so it can
     /// travel with a message. Never overwrites: a second "report.csv" becomes "report 2.csv".
     public func importFile(_ source: URL, for agentID: UUID) throws -> Reference {
+        guard source.isFileURL, try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
         let target = try attachmentURL(named: source.lastPathComponent, for: agentID)
         try FileManager.default.copyItem(at: source, to: target)
         return .file(agentID: agentID, path: "Attachments/" + target.lastPathComponent)
@@ -230,7 +302,7 @@ extension AppModel {
     private func attachmentURL(named original: String, for agentID: UUID) throws -> URL {
         let space = workspace(for: agentID)
         try space.prepare()
-        let folder = space.root.appendingPathComponent("Attachments")
+        let folder = try space.resolve("Attachments")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let stem = (original as NSString).deletingPathExtension
         let ext = (original as NSString).pathExtension
@@ -290,5 +362,71 @@ extension AppModel {
             }
         }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+}
+
+/// One list per destination. Looking at Skills or Apps never scans workspace files.
+public enum ComposerSection: String, CaseIterable, Sendable {
+    case skills, apps, recent, commands
+}
+
+extension Suggestion {
+    /// Prefer the name and slash ID over a word buried in a long description.
+    public static func matching(_ items: [Suggestion], query: String) -> [Suggestion] {
+        func normalized(_ value: String) -> String {
+            value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                .split { $0.isWhitespace || $0 == "-" || $0 == "_" || $0 == "/" }
+                .joined(separator: " ")
+        }
+        let needle = normalized(query)
+        guard !needle.isEmpty else { return items }
+        let words = needle.split(separator: " ")
+        var buckets = [[Suggestion]](repeating: [], count: 4)
+        for item in items {
+            let name = normalized(item.title)
+            let key = normalized(item.insert)
+            if name == needle || key == needle { buckets[0].append(item) }
+            else if name.hasPrefix(needle) || key.hasPrefix(needle) { buckets[1].append(item) }
+            else if words.allSatisfy({ name.contains($0) || key.contains($0) }) { buckets[2].append(item) }
+            else {
+                let detail = normalized(item.detail)
+                if words.allSatisfy({ name.contains($0) || key.contains($0) || detail.contains($0) }) {
+                    buckets[3].append(item)
+                }
+            }
+        }
+        return buckets.flatMap { $0 }
+    }
+}
+
+extension AppModel {
+    public func composerItems(_ section: ComposerSection, in place: ComposerPlace) -> [Suggestion] {
+        switch section {
+        case .skills:
+            return skills.map(\.suggestion)
+        case .apps:
+            guard case .chat = place else { return [] }
+            return connectors.filter(\.enabled).map {
+                let summary = $0.templateID.flatMap { ConnectorCatalog.template(id: $0)?.summary } ?? ""
+                return Suggestion(reference: .connector($0.id), title: $0.name, detail: summary, insert: "")
+            }
+        case .recent:
+            return teamFiles(limit: 30).map { file in
+                Suggestion(reference: .file(agentID: file.agentID, path: file.path),
+                           title: (file.path as NSString).lastPathComponent,
+                           detail: agent(file.agentID)?.name ?? "", insert: "")
+            }
+        case .commands:
+            return availableSlashCommands(in: place).map {
+                Suggestion(reference: .slashCommand($0), title: $0.title, detail: $0.detail, insert: $0.insert)
+            }
+        }
+    }
+}
+
+
+extension Skill {
+    public var suggestion: Suggestion {
+        Suggestion(reference: .skill(id), title: name, detail: summary, insert: "/" + id)
     }
 }

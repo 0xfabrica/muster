@@ -83,6 +83,40 @@ public struct SkillLibrary: Sendable {
         return Skill(id: id, name: parsed.name.isEmpty ? id : parsed.name, summary: parsed.description, folder: destination)
     }
 
+    /// Writes a built-in starter skill template into the library folder.
+    @discardableResult
+    public func install(_ template: SkillTemplate) throws -> Skill {
+        let manager = FileManager.default
+        let id = Self.folderName(template.id)
+        let destination = root.appendingPathComponent(id)
+        guard !manager.fileExists(atPath: destination.path) else { throw SkillError.alreadyInstalled(id) }
+        try writeTemplate(template, to: destination)
+        return Skill(id: id, name: template.name, summary: template.summary, folder: destination)
+    }
+
+    /// Ensures a built-in starter skill exists on disk, returning the existing skill when already
+    /// installed.
+    @discardableResult
+    public func ensureInstalled(_ template: SkillTemplate) throws -> Skill {
+        if let existing = skill(template.id) { return existing }
+        return try install(template)
+    }
+
+    private func writeTemplate(_ template: SkillTemplate, to destination: URL) throws {
+        let manager = FileManager.default
+        try manager.createDirectory(at: destination, withIntermediateDirectories: true)
+        try template.skillMarkdown.write(
+            to: destination.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8
+        )
+        let base = destination.resolvingSymlinksInPath().standardizedFileURL
+        for (relativePath, content) in template.files {
+            let target = base.appendingPathComponent(relativePath).resolvingSymlinksInPath().standardizedFileURL
+            guard target.path.hasPrefix(base.path + "/") else { continue }
+            try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.write(to: target, atomically: true, encoding: .utf8)
+        }
+    }
+
     public func remove(_ id: String) throws {
         guard let skill = skill(id) else { return }
         try FileManager.default.removeItem(at: skill.folder)

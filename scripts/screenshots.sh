@@ -16,3 +16,5 @@ out=docs/screenshots
 "$snap" "$out/room.png" --room
 "$snap" "$out/connectors.png" --library connectors --dark
 "$snap" "$out/timeline.png" --timeline --dark
+"$snap" "$out/panel-light.png" --panel
+"$snap" "$out/panel-dark.png" --panel --dark

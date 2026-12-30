@@ -117,7 +117,9 @@ extension AppModel {
         let needsApproval = ConnectorTools.needsApproval(
             isReadOnly: reference.isReadOnly,
             isDestructive: reference.isDestructive,
-            allowsReadOnly: access?.allowsReadOnly == true
+            allowsReadOnly: access?.allowsReadOnly == true,
+            // A connector lent for one message is not the teammate's own: it always asks.
+            fullAccess: current.fullAccess && access != nil
         )
         guard let card = await showCard(Activity(
             kind: .connector,
@@ -130,8 +132,9 @@ extension AppModel {
             let result = try await client.callTool(
                 reference.toolName, arguments: Self.argumentsValue(call.arguments)
             )
-            settle(card.id, of: agent.id, result.isError ? .failed : .done, output: result.text)
-            return result.isError ? "\(connector.name) reported an error: \(result.text)" : result.text
+            settle(card.id, of: agent.id, result.isError ? .failed : .done, output: ToolOutput.forCard(result.text))
+            if result.isError { return "\(connector.name) reported an error: \(result.text)" }
+            return result.text + keepMedia(result.media, from: reference.toolName, card: card.id, for: agent.id)
         } catch is CancellationError {
             settle(card.id, of: agent.id, .failed, output: "Stopped.")
             return "Stopped."

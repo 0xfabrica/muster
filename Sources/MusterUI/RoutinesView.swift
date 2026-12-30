@@ -30,8 +30,6 @@ public struct RoutinesSheet: View {
                         .foregroundStyle(Theme.secondary)
                 }
                 Spacer()
-                ChromeButton(symbol: "xmark", help: "Close") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 22)
             .padding(.top, 20)
@@ -47,7 +45,7 @@ public struct RoutinesSheet: View {
                             Text("No routines yet")
                                 .font(Theme.body)
                                 .foregroundStyle(Theme.secondary)
-                            Text("Try “every weekday at 8, summarise today's bookings”.")
+                            Text("Try “every weekday at 8, summarize today's bookings”.")
                                 .font(Theme.rowDetail)
                                 .foregroundStyle(Theme.tertiary)
                         }
@@ -78,6 +76,7 @@ public struct RoutinesSheet: View {
             }
             .padding(16)
         }
+        .onExitCommand { dismiss() }
         // As tall as its routines need, between a short sheet and one that scrolls.
         .frame(width: 520, height: min(560, max(300, 170 + CGFloat(max(routines.count, 1)) * 112)))
         .sheetSurface()
@@ -131,6 +130,26 @@ private struct CalendarFeedButton: View {
 
     private func open() {
         if let url = model.calendarFeedURL { NSWorkspace.shared.open(url) }
+    }
+}
+
+struct RoutineSwitch: View {
+    @Environment(AppModel.self) private var model
+    let routine: Routine
+
+    var body: some View {
+        let action = routine.enabled ? "Pause \(routine.title)" : "Resume \(routine.title)"
+        Toggle(action, isOn: Binding(
+            get: { routine.enabled },
+            set: { model.setRoutineEnabled($0, for: routine.id) }
+        ))
+        .toggleStyle(.switch)
+        .controlSize(.mini)
+        .labelsHidden()
+        .fixedSize()
+        .clickable()
+        .help(action)
+        .accessibilityLabel(action)
     }
 }
 
@@ -196,25 +215,14 @@ private struct RoutineRow: View {
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 6) {
-                Toggle("", isOn: Binding(
-                    get: { routine.enabled },
-                    set: { enabled in
-                        var updated = routine
-                        updated.enabled = enabled
-                        model.updateRoutine(updated)
-                    }
-                ))
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .labelsHidden()
-                .accessibilityLabel(routine.enabled ? "Pause \(routine.title)" : "Resume \(routine.title)")
+                RoutineSwitch(routine: routine)
 
                 // Laid out always, shown on hover, so the row never jumps.
                 HStack(spacing: 2) {
                     SmallButton(symbol: "play", help: "Run now") { model.runRoutineNow(routine.id) }
                         .disabled(model.isStreaming(routine.agentID))
                     SmallButton(symbol: "pencil", help: "Edit", action: onEdit)
-                    SmallButton(symbol: "trash", help: "Delete") { model.deleteRoutine(routine.id) }
+                    SmallButton(symbol: "trash", help: "Delete") { Removal.routine(routine, from: model).ask() }
                 }
                 .opacity(hovering ? 1 : 0)
             }
@@ -247,13 +255,13 @@ private struct SmallButton: View {
 }
 
 /// Create or change a routine: what to do, and daily at a time or every few hours.
-struct RoutineEditor: View {
+public struct RoutineEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var routine: Routine
     @State private var time: Date
 
-    init(routine: Routine) {
+    public init(routine: Routine) {
         _routine = State(initialValue: routine)
         _time = State(initialValue: Calendar.autoupdatingCurrent.date(
             bySettingHour: routine.schedule.hour, minute: routine.schedule.minute, second: 0, of: .now
@@ -262,12 +270,12 @@ struct RoutineEditor: View {
 
     private var isNew: Bool { model.routine(routine.id) == nil }
 
-    var body: some View {
+    public var body: some View {
         VStack(spacing: 0) {
             Form {
                 Section {
                     TextField("Title", text: $routine.title, prompt: Text("Morning brief"))
-                    TextField("What to do", text: $routine.instructions, prompt: Text("Summarise today's bookings and anything that needs me."), axis: .vertical)
+                    TextField("What to do", text: $routine.instructions, prompt: Text("Summarize today's bookings and anything that needs me."), axis: .vertical)
                         .lineLimit(3...6)
                 }
                 Section("When") {
@@ -294,6 +302,41 @@ struct RoutineEditor: View {
                         }
                     }
                 }
+                if !isNew {
+                    Section {
+                        Toggle("Webhook", isOn: Binding(
+                            get: { routine.webhookID != nil },
+                            set: { on in
+                                Task { @MainActor in
+                                    await model.setRoutineWebhook(on, for: routine.id)
+                                    // Only the webhook: the rest of the form may hold edits not saved yet.
+                                    routine.webhookID = model.routine(routine.id)?.webhookID
+                                }
+                            }
+                        ))
+                        if routine.webhookID != nil,
+                           let url = model.routineWebhookURL(for: routine.id) {
+                            HStack(spacing: 8) {
+                                Text(url.absoluteString)
+                                    .font(Theme.meta)
+                                    .foregroundStyle(Theme.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .textSelection(.enabled)
+                                Spacer(minLength: 4)
+                                Button("Copy") { Pasteboard.copy(url.absoluteString) }
+                            }
+                        }
+                        if let problem = model.webhookProblem {
+                            Text(problem)
+                                .font(Theme.smallDetail)
+                                .foregroundStyle(Theme.tint(.amber))
+                        }
+                    } footer: {
+                        Text("While Muster is open, a POST to this local address runs the routine now, with the request body as context. Only this Mac can reach it.")
+                            .formFooter()
+                    }
+                }
                 Section {
                     Toggle("Read it aloud", isOn: $routine.aloud)
                     if routine.schedule.kind != .once {
@@ -313,6 +356,7 @@ struct RoutineEditor: View {
                     .foregroundStyle(Theme.secondary)
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
+                    .buttonStyle(SecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction)
                 Button(isNew ? "Add" : "Save") {
                     if isNew {
@@ -328,13 +372,14 @@ struct RoutineEditor: View {
                     }
                     dismiss()
                 }
+                .buttonStyle(PrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
                 .disabled(routine.title.trimmingCharacters(in: .whitespaces).isEmpty
                     || routine.instructions.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .padding(16)
         }
-        .frame(width: 460, height: 500)
+        .frame(width: 460, height: 560)
         .sheetSurface()
     }
 

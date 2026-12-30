@@ -13,9 +13,56 @@ public struct Draft: Codable, Equatable, Sendable {
     public var body: String
     /// For a message: where it goes ("#launch on Slack"), in the teammate's words.
     public var channel: String?
+    public var replyToPost: XPost?
+
+    public var isXDraft: Bool {
+        kind == .message && (replyToPost != nil || channel?.lowercased() == "x")
+    }
+
+    /// Keep a link to the original post, never an arbitrary URL or a draft in a query string.
+    public struct XPost: Codable, Equatable, Sendable {
+        public let handle: String
+        public let id: String
+        public let excerpt: String?
+        public var displayName: String?
+        public var verified: Bool?
+        public var postedAt: Date?
+        public var photo: Data?
+
+        public init?(url: String, excerpt: String? = nil) {
+            guard let input = URLComponents(string: url), input.scheme == "https",
+                  ["x.com", "www.x.com", "twitter.com", "www.twitter.com"].contains(input.host?.lowercased() ?? ""),
+                  input.user == nil, input.password == nil, input.port == nil else { return nil }
+            let parts = input.percentEncodedPath.split(separator: "/")
+            guard parts.count == 3, parts[1] == "status" else { return nil }
+            handle = String(parts[0])
+            id = String(parts[2])
+            self.excerpt = excerpt.map { String($0.prefix(600)) }
+            guard link != nil else { return nil }
+        }
+
+        public func age(at now: Date) -> String? {
+            guard let postedAt else { return nil }
+            let seconds = max(0, now.timeIntervalSince(postedAt))
+            if seconds < 60 { return "now" }
+            if seconds < 3600 { return "\(Int(seconds / 60))m" }
+            if seconds < 86400 { return "\(Int(seconds / 3600))h" }
+            return postedAt.formatted(.dateTime.month(.abbreviated).day())
+        }
+
+        public var link: URL? {
+            guard (1...15).contains(handle.utf8.count),
+                  handle.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 95 }),
+                  id.first != "0", id.utf8.allSatisfy({ (48...57).contains($0) }), UInt64(id) != nil else { return nil }
+            return URL(string: "https://x.com/\(handle)/status/\(id)")
+        }
+    }
     public var status: Status
-    /// The person's mailbox it went out from, once sent from Muster.
+    /// The person's mailbox or X handle it went out from, once sent from Muster.
     public var sentFrom: String?
+    public var sentPhoto: Data?
+    /// The live post URL returned by X API v2 once published from Muster.
+    public var publishedURL: String?
 
     public init(
         kind: Kind = .email, to: [String] = [], cc: [String] = [], subject: String = "",
@@ -40,9 +87,15 @@ public struct Draft: Codable, Equatable, Sendable {
         case .opened: "They opened it in Mail to send."
         case .copied: "They copied it."
         case .discarded: "They discarded it."
-        case .sent: "They sent it from \(sentFrom ?? "their mailbox")."
+        case .sent:
+            if isXDraft {
+                publishedURL.map { "They posted it on X (\($0))." } ?? "They posted it on X from \(sentFrom ?? "their account")."
+            } else {
+                "They sent it from \(sentFrom ?? "their mailbox")."
+            }
         }
-        return "[I drafted \(what) for the person. \(outcome)]\n\(body)"
+        let source = replyToPost?.link.map { " in reply to " + $0.absoluteString } ?? ""
+        return "[I drafted \(what)\(source) for the person. \(outcome)]\n\(body)"
     }
 
     /// Addresses from a comma- or semicolon-separated line, trimmed, empties dropped.

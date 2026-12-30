@@ -25,6 +25,8 @@ Muster reimplements ideas seen in other products, never their code.
 - `Sources/Muster`: scenes, menus and the app delegate. Nothing else.
 - `Sources/MusterSnapshot`: renders the real UI with `AppState.demo` to PNG.
 - `Tests/MusterCoreTests`: Swift Testing. `LiveProviderTests` only runs with `MUSTER_LIVE_URL`.
+- `Tests/MusterUITests`: only what needs AppKit itself. SwiftPM runs it apart and prints its own
+  `Test run` line, so check both.
 - `GLOSSARY.md` names things; `docs/adr/` records the decisions that would surprise a reader.
   Use the glossary's words in code, issues and tests; when a change conflicts with an ADR, say so
   and update the ADR rather than overriding it silently.
@@ -37,6 +39,7 @@ Muster reimplements ideas seen in other products, never their code.
 - Test: `./scripts/test.sh` (adds the Swift Testing paths the Command Line Tools leave out)
 - Tests stay on the Mac: build models with `AppModel.offline`; `./scripts/test-offline.sh` runs the
   suite with every way off the Mac cut, and `--no-parallel` shows tests that pass by timing.
+  CI runs `./scripts/test-shards.sh`: the same suite, split between three processes.
 - Release: `VERSION=x.y.z ./scripts/release.sh` (a DMG; notarized only with a Developer ID; see
   `docs/releasing.md`).
 - App bundle: `./scripts/bundle.sh`. The running app is this bundle: `swift build` alone does
@@ -44,10 +47,10 @@ Muster reimplements ideas seen in other products, never their code.
 - Live app: `./scripts/dev.sh` rebuilds the bundle (debug) and reopens it on every change in
   `Sources/` or `Resources/`.
 - Look at the UI: `swift run MusterSnapshot build/snapshots/x.png [--dark] [--size 1180x760]
-  [--agent N] [--room] [--fresh] [--working] [--thinking] [--streaming] [--approval] [--commit] [--no-keys] [--editor] [--room-editor]
-  [--memory] [--routines [--calendar]] [--routine-run] [--settings] [--voice] [--mac-apps] [--mac-card] [--data] [--google [--accounts]] [--tall] [--connectors] [--connector-editor [--connector N]]
-  [--library connectors|skills|teammates [--template id]] [--library-page connectors|skills|teammates] [--profile] [--panel [--panel-settings|--panel-computer]] [--draft "text"] [--reply] [--plan] [--jobs] [--context] [--restore] [--commands] [--call] [--computer] [--hand-over] [--vault [--cards|--addresses]] [--login] [--hold] [--outcome] [--attention] [--palette [--palette-query "text"]] [--chat-apps] [--plus-menu] [--mention-card] [--update-notice] [--mail [--sent-draft]] [--mail-settings] [--daytona-settings] [--usage] [--storage] [--crew-import] [--timeline] [--photo path] [--project path]
-  [--gallery] [--icon] [--menu-bar] [--island] [--ship-pr] [--quick-ask] [--picture path] [--html] [--file] [--pinned] [--stream-bench [--bench-words N] [--no-window]] [--scroll-bench [--views]] [--long N] [--idle-bench] [--onscreen]`.
+  [--agent N] [--room [--room-memory]] [--fresh] [--working] [--thinking] [--streaming] [--approval] [--commit] [--no-keys] [--editor] [--room-editor]
+  [--memory] [--routines [--calendar]] [--routine-editor [--webhook]] [--routine-run] [--settings] [--voice] [--mac-apps] [--mac-card] [--data] [--google [--accounts]] [--tall] [--connectors] [--connector-editor [--connector N]]
+  [--library connectors|skills|teammates [--template id]] [--library-page connectors|skills|teammates] [--profile] [--panel [--panel-settings|--panel-computer]] [--draft "text"] [--reply] [--plan] [--jobs] [--context] [--restore] [--commands] [--call] [--computer] [--hand-over] [--vault [--cards|--addresses]] [--login] [--hold] [--outcome] [--attention] [--palette [--palette-query "text"]] [--chat-apps] [--plus-menu] [--mention-card] [--update-notice] [--mail [--sent-draft]] [--mail-settings] [--x-settings] [--daytona-settings] [--usage] [--storage] [--crew-import [--formats]] [--timeline] [--photo path] [--project path]
+  [--gallery] [--icon] [--menu-bar] [--island [--approval|--quiet]] [--ship-pr] [--quick-ask] [--picture path] [--media] [--studio folder [--approval]] [--html] [--table] [--linked-table] [--table-reader [--table-query "text"]] [--chat-identity [--brain-query "text"]] [--tools [--open]] [--file] [--pinned] [--exchange] [--post-drafts] [--stream-bench [--bench-words N] [--no-window]] [--scroll-bench [--views]] [--long N] [--idle-bench] [--touch-bench] [--onscreen]`.
   Needs no screen-recording permission. One flag set per run: zsh does not split variables, so
   do not loop over argument strings.
 
@@ -76,7 +79,7 @@ shows the same state before and after, at the same size and theme (after alone i
 - Tools stay fenced (see `docs/adr/0006-workspace-sandbox-and-approvals.md`): files inside the
   teammate's folder, commands under the sandbox profile and approved, web reads approved unless
   trusted. Full access is the one deliberate exception: no card and no command profile, per
-  teammate. Never add a tool that reaches outside without an approval card.
+  teammate, and its own connectors run without a card unless a tool is marked destructive. Never add a tool that reaches outside without an approval card.
 - Tests that run commands need a sandbox they can use: Muster applies its own when it can, inside
   another sandbox its commands run under the outer one, and when `sandbox-exec` is gone a fenced
   command is refused instead of running unfenced. Building the package inside another sandbox still

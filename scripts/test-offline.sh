@@ -19,7 +19,15 @@ trap 'rm -f "$log"' EXIT
 status=0
 sandbox-exec -p "$profile" ./scripts/test.sh --disable-sandbox "$@" >"$log" 2>&1 || status=$?
 cat "$log"
-if ! grep -q "Test run with" "$log"; then
+# Each test target runs in its own process and prints one start and one result. Counting both also
+# catches a target that dies silently while another one passes.
+started=$(grep -c "Test run started" "$log" || true)
+finished=$(grep -c "Test run with" "$log" || true)
+if [ "$started" -eq 0 ] && [ "$status" -ne 0 ]; then
+  echo "test-offline: SwiftPM failed before tests started." >&2
+  exit "$status"
+fi
+if [ "$finished" -eq 0 ] || [ "$started" -ne "$finished" ]; then
   echo "test-offline: the run was killed: a test tried to leave this Mac." >&2
   echo "Run again with --no-parallel; the last test that started is the one (or one before it left a task running)." >&2
   exit 1

@@ -1,5 +1,10 @@
 # Teammates hand work to each other through one tool, inside the asker's turn
 
+**Amended by ADR 0065.** `ask_teammate` also takes `background: true`: the card and the
+teammate's message wait for no one, the asker goes on, and the answer arrives later as a message.
+Starting a handoff still goes through this one tool; `stop_handoff` only cancels one already
+started.
+
 A teammate talks to another by calling `ask_teammate(teammate, message)`, a standard function tool
 that every supported provider understands. The harness runs the other teammate right there, on its
 own brain and with its own memory, and feeds the answer back as the tool result, so the crew can mix
@@ -22,4 +27,3 @@ in the order it asked. Other tools in the step still run one after another, sinc
 the person. The limits above hold for every handoff, and stopping the asker stops them all. In its
 answer the asker gives one line per teammate starting with `@Name`, which the chat shows in that
 teammate's color.
-

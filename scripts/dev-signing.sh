@@ -2,8 +2,9 @@
 # Makes a code-signing certificate for development builds, once, in a keychain of its own.
 #
 # Why: an ad hoc signature changes with every build, so macOS sees each build as a new app and asks
-# for the Keychain password again for every key Muster saved. Signed with the same certificate,
-# builds share one identity, and "Always Allow" sticks.
+# again for everything Muster was allowed. Signed with the same certificate, builds share one
+# identity, so Calendar, Contacts and the like keep their answer. The Keychain also remembers the
+# exact build, so it still asks once per rebuild (docs/development.md, ADR 0072).
 #
 # The certificate lives in ~/Library/Developer/Muster/Signing.keychain-db, not in the login keychain,
 # and is never added to the keychain search list or trusted system-wide. bundle.sh finds it there.

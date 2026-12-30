@@ -76,7 +76,7 @@ struct TeammateComputer: View {
                     .font(Theme.Glyph.emptyComputer)
                     .foregroundStyle(Theme.tint(agent.tint))
                     .frame(width: 48, height: 48)
-                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .strokeBorder(Theme.hairline, lineWidth: 1)
@@ -85,7 +85,7 @@ struct TeammateComputer: View {
                     Text("\(agent.name)’s computer")
                         .font(Theme.settingTitle)
                         .foregroundStyle(Theme.text)
-                    Text("A dedicated cloud desktop when a task needs its own OS. Local Workspace stays separate.")
+                    Text("Cloud desktop for this teammate. Separate from local files.")
                         .font(Theme.rowDetail)
                         .foregroundStyle(Theme.secondary)
                         .multilineTextAlignment(.center)
@@ -94,14 +94,14 @@ struct TeammateComputer: View {
             }
             .frame(maxWidth: .infinity)
             .padding(16)
-            .background(Theme.raised.opacity(0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .panelCard()
 
             if !model.hasDaytonaAPIKey {
                 PanelGroup(title: "Daytona") {
                     PanelRow(symbol: "cloud", title: "Project", detail: "Not connected", tint: Theme.tertiary)
                     PanelDivider()
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Connect your Daytona project once in Settings to assign computers to any teammate.")
+                        Text("Connect Daytona in Settings to assign cloud computers.")
                             .font(Theme.rowDetail)
                             .foregroundStyle(Theme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -149,7 +149,7 @@ struct TeammateComputer: View {
                                         .font(Theme.Glyph.panelRow)
                                         .foregroundStyle(Theme.tint(.amber))
                                         .padding(.top, 1)
-                                    Text("This brain is chat-only. You can still set up a computer below; switch to a brain with tools to run commands from chat.")
+                                    Text("Chat-only brain. Switch to a brain with tools to run commands.")
                                         .font(Theme.smallDetail)
                                         .foregroundStyle(Theme.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -182,7 +182,7 @@ struct TeammateComputer: View {
                         }
                     }
 
-                    Text("Muster shows the cost and asks for your approval in chat before creating a computer.")
+                    Text("Cost and approval always appear in chat first.")
                         .font(Theme.smallDetail)
                         .foregroundStyle(Theme.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -203,7 +203,7 @@ struct TeammateComputer: View {
                         .font(Theme.Glyph.panelRow)
                         .foregroundStyle(Theme.secondary)
                         .frame(width: 26, height: 26)
-                        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(computer.name)
                             .font(Theme.rowTitle)
@@ -289,7 +289,7 @@ struct TeammateComputer: View {
                                 .multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)
                             if problem != nil && !loading {
-                                Button("Try again") { Task { await refreshScreen() } }
+                                Button("Try Again") { Task { await refreshScreen() } }
                                     .buttonStyle(.pill)
                                     .padding(.top, 2)
                             }
@@ -307,7 +307,7 @@ struct TeammateComputer: View {
                 .padding(.horizontal, 6)
                 .padding(.bottom, 6)
             }
-            .background(Theme.raised.opacity(0.7), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .panelCard()
 
             PanelSection(title: "Details") {
                 PanelRow(
@@ -346,7 +346,7 @@ struct TeammateComputer: View {
                 }
             }
 
-            Text("Separate from your local Workspace. Every remote command and deletion asks in chat.")
+            Text("Separate from local Workspace. Remote actions ask first.")
                 .font(Theme.smallDetail)
                 .foregroundStyle(Theme.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -408,7 +408,7 @@ private struct ComputerOptionRow: View {
                     .font(Theme.Glyph.panelRow)
                     .foregroundStyle(Theme.text)
                     .frame(width: 28, height: 28)
-                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(Theme.rowTitle)
@@ -430,7 +430,7 @@ private struct ComputerOptionRow: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(hovering ? Theme.hover : .clear)
+            .background(Theme.hover.shown(when: hovering))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
@@ -466,7 +466,7 @@ private struct ComputerDangerRow: View {
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 36)
-            .background(hovering ? Theme.danger.opacity(0.08) : .clear)
+            .background(Theme.danger.opacity(0.08).shown(when: hovering))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())

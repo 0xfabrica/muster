@@ -17,16 +17,16 @@ struct NewMenu: View {
             Divider()
             Button("New Folder", action: onNewFolder)
             Divider()
-            Button("Import Teammates…") { TeammateSharing.importTeammates(into: model) }
+            Button("Import Teammates…") { model.importingCrew = true }
             Button("Export Crew…") { TeammateSharing.exportCrew(from: model) }
         } label: {
             Image(systemName: "plus")
                 .font(Theme.Glyph.menuButton)
                 .foregroundStyle(hovering ? Theme.text : Theme.secondary)
-                .frame(width: 28, height: 28)
-                .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
+                .frame(width: Theme.Header.tool, height: Theme.Header.tool)
+                .background(hovering ? Theme.Conversation.buttonFill : Theme.composer, in: Circle())
+                .overlay { Circle().strokeBorder(Theme.hairlineStrong) }
+                .contentShape(Circle())
         }
         .menuStyle(.button)
         .buttonStyle(.quiet)
@@ -118,7 +118,7 @@ struct FolderHeader: View {
         .padding(.horizontal, 10)
         .frame(height: 28)
         .background(
-            targeted ? Theme.selected : .clear,
+            Theme.selected.shown(when: targeted),
             in: RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
         )
         .contentShape(Rectangle())

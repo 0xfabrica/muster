@@ -11,6 +11,10 @@ struct ActivityCard: View {
     /// Whose workspace the activity happened in.
     let agentID: UUID
     @State private var expanded = false
+    @State private var inspecting = false
+    @State private var showsRoutines = false
+    @State private var hoveringRoutine = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var symbol: String {
         switch activity.kind {
@@ -24,7 +28,7 @@ struct ActivityCard: View {
         case .list: "folder"
         case .remember: "bookmark"
         case .forget: "bookmark.slash"
-        case .schedule: "clock"
+        case .schedule: activity.routineChange == .paused ? "pause.circle" : "clock"
         case .unschedule: "clock.badge.xmark"
         case .connector: "puzzlepiece.extension"
         case .skill: "book.closed"
@@ -38,6 +42,7 @@ struct ActivityCard: View {
         case .fillCard: "creditcard"
         case .fillAddress: "house"
         case .backup: "arrow.triangle.2.circlepath"
+        case .picture: "photo"
         case .roomPost: "bubble.left.and.bubble.right"
         case .cloudComputer: "cloud"
         }
@@ -47,8 +52,8 @@ struct ActivityCard: View {
         let waiting = activity.status == .waiting
         return switch activity.kind {
         case .command:
-            if let job = activity.jobID, activity.jobLine == true {
-                "Background job \(job): \(activity.jobEnding ?? "ended") · \(activity.subject)"
+            if activity.jobID != nil, activity.jobLine == true {
+                "\(activity.subject) · \(activity.jobEnding ?? "Ended")"
             } else if activity.jobID != nil {
                 activity.jobEnding ?? (activity.status == .running ? "Running in the background" : "Ran in the background")
             } else {
@@ -70,7 +75,9 @@ struct ActivityCard: View {
         case .list: "Looked in \(activity.subject.isEmpty ? "the workspace" : activity.subject)"
         case .remember: activity.output == nil ? "Remembered: \(activity.subject)" : "Saved for the whole crew: \(activity.subject)"
         case .forget: "Forgot: \(activity.subject)"
-        case .schedule: "Scheduled \(activity.subject) · \(activity.output ?? "")"
+        case .schedule:
+            "\(activity.routineChange?.rawValue.capitalized ?? "Scheduled") \(activity.subject)"
+                + ((activity.output ?? "").isEmpty ? "" : " · \(activity.output ?? "")")
         case .unschedule: "Cancelled \(activity.subject)"
         case .connector:
             (waiting ? "Wants to use " : "Used ") + (activity.app ?? "a connected app")
@@ -81,13 +88,19 @@ struct ActivityCard: View {
         case .google:
             googleAddition ? (waiting ? "Wants to use " : "Used ") + (activity.app ?? "Google") : activity.subject
         case .openApps: activity.subject
-        case .lookAt: (waiting ? "Wants to look at " : "Looked at ") + (activity.app ?? "an app")
+        case .lookAt:
+            if let consent = activity.desktopConsent {
+                consent.cardTitle(waiting: waiting)
+            } else {
+                (waiting ? "Wants to look at " : "Looked at ") + (activity.app ?? "an app")
+            }
         case .operate: (waiting ? "Wants to act in " : "Acted in ") + (activity.app ?? "an app")
         case .handOver: (waiting ? "Your turn in " : "You took over ") + (activity.app ?? "an app")
         case .loginRequest: (waiting ? "Wants a login for " : "A login for ") + activity.subject
         case .fillLogin: (waiting ? "Wants to fill your login in " : "Filled your login in ") + (activity.app ?? "an app")
         case .fillCard: (waiting ? "Wants to fill a card in " : "Filled a card in ") + (activity.app ?? "an app")
         case .backup: "Answered with \(activity.subject)" + (activity.reason.map { ": \($0)" } ?? "")
+        case .picture: waiting ? "Wants to make a picture" : activity.status == .running ? "Making a picture" : activity.status == .done ? "Made a picture" : "Picture not made"
         case .roomPost: "Posted in \(activity.app ?? "a room")"
         case .fillAddress: (waiting ? "Wants to fill an address in " : "Filled an address in ") + (activity.app ?? "an app")
         case .cloudComputer:
@@ -136,6 +149,12 @@ struct ActivityCard: View {
     }
 
     private var approvalActionLabel: String {
+        if let consent = activity.desktopConsent {
+            return switch consent.purpose {
+            case .readWindow, .captureCrop, .captureFullWindow: "Allow"
+            case .sendCaptureToProvider: "Send"
+            }
+        }
         if activity.kind == .cloudComputer {
             let subject = activity.subject.lowercased()
             if subject.hasPrefix("create") { return "Create" }
@@ -143,7 +162,37 @@ struct ActivityCard: View {
             if subject.hasPrefix("delete") { return "Delete" }
             if subject.hasPrefix("run") { return "Run" }
         }
+        if activity.kind == .picture { return "Make" }
         return [.command, .operate, .fillLogin, .fillCard, .fillAddress].contains(activity.kind) ? "Run" : "Allow"
+    }
+
+    @ViewBuilder
+    private func desktopConsentDetailView(_ consent: DesktopConsentDetail) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            consentRow(label: "Window", value: consent.targetLine)
+            consentRow(label: "Scope", value: consent.scopeSummary)
+            if let provider = consent.providerLine {
+                consentRow(label: "Provider", value: provider)
+            }
+            consentRow(label: "Duration", value: consent.durationSummary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func consentRow(label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(Theme.caption.weight(.medium))
+                .foregroundStyle(Theme.secondary)
+                .frame(width: 60, alignment: .leading)
+            Text(value)
+                .font(Theme.rowDetail)
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     /// A connector call: the tool it runs as a chip, then the arguments it was given.
@@ -197,11 +246,62 @@ struct ActivityCard: View {
         activity.kind == .google && activity.arguments != nil
     }
 
+    /// The verb steps back so what it was done to reads first. A search names its first terms and
+    /// counts the rest; resting on it shows the whole pattern.
+    private var quietTitle: Text {
+        func line(_ verb: String, _ subject: String) -> Text {
+            Text("\(verb) ") + Text(subject).foregroundStyle(Theme.secondary)
+        }
+        switch activity.kind {
+        case .search:
+            let terms = Activity.searchTerms(activity.subject)
+            let more = terms.count > 3 ? Text("  +\(terms.count - 3)") : Text("")
+            return line("Searched", terms.prefix(3).joined(separator: ", ")) + more
+        case .read: return line("Read", fileName)
+        case .list: return line("Looked in", activity.subject.isEmpty ? "the workspace" : activity.subject)
+        default: return Text(title).foregroundStyle(Theme.secondary)
+        }
+    }
+
     /// Quiet one-liners for file work and reads; full cards for anything that adds or reaches out.
     private var isCompact: Bool { activity.isQuiet }
 
     var body: some View {
-        if activity.restoredFrom != nil {
+        if let app = activity.desktopHistoryApp {
+            VStack(alignment: .leading, spacing: 0) {
+                DesktopHistoryRow(title: activity.desktopHistoryLabel, icon: symbol,
+                                  detail: app, status: activity.status, open: expanded) {
+                    expanded.toggle()
+                }
+                if expanded {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let consent = activity.desktopConsent {
+                            desktopConsentDetailView(consent)
+                        } else {
+                            Text(activity.subject).font(Theme.rowDetail).foregroundStyle(Theme.text)
+                        }
+                        if let output = activity.output, !output.isEmpty {
+                            HStack {
+                                Text("Activity log").font(Theme.cardHeader).foregroundStyle(Theme.secondary)
+                                Spacer()
+                                RenderAction(title: "Inspect", icon: "magnifyingglass", showTitle: true) { inspecting = true }
+                            }
+                            .sheet(isPresented: $inspecting) {
+                                CodeReader(title: app, language: nil, source: output)
+                            }
+                            Text(output).font(Theme.codeSmall).foregroundStyle(Theme.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .lineLimit(4)
+                        }
+                    }
+                    .textSelection(.enabled)
+                    .padding(Theme.Render.inset)
+                    .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: Theme.cardWidth, alignment: .leading)
+            .animation(reduceMotion ? nil : Theme.Render.transition, value: expanded)
+        } else if activity.restoredFrom != nil {
             // The person's Restore, as a line: undoable in turn.
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 7) {
@@ -228,16 +328,82 @@ struct ActivityCard: View {
                 RestoreButton(message: message, activity: activity, agentID: agentID, label: "Restore")
                     .padding(.leading, 4)
             }
+        } else if activity.status == .done, let output = activity.output, !output.isEmpty,
+                  activity.kind == .edit || (activity.kind == .git && ["diff", "show"].contains(activity.subject)) {
+            VStack(alignment: .leading, spacing: 4) {
+                CodeBlock(language: "diff", code: output, title: title).equatable()
+                if activity.kind == .edit {
+                    RestoreButton(message: message, activity: activity, agentID: agentID, label: "Restore")
+                        .padding(.leading, 4)
+                }
+            }
+            .frame(maxWidth: Theme.cardWidth, alignment: .leading)
+        } else if activity.kind == .picture, activity.status == .done, let files = activity.files {
+            StepMedia(files: files, caption: activity.subject)
+                .frame(maxWidth: Theme.cardWidth, alignment: .leading)
+                .help(activity.subject)
+        } else if activity.kind == .connector, [.running, .done, .failed].contains(activity.status) {
+            VStack(alignment: .leading, spacing: 6) {
+                ConnectorLine(activity: activity)
+                if let files = activity.files { StepMedia(files: files) }
+            }
+            .frame(maxWidth: Theme.cardWidth, alignment: .leading)
         } else if Self.runsInALine(activity) {
             RunLine(activity: activity, shown: activity.kind == .command
                 ? Activity.command(activity.subject, shownIn: model.workspace(for: agentID).root) : activity.subject)
+        } else if (activity.kind == .schedule || activity.kind == .unschedule), activity.status == .done {
+            // Routine created, edited, paused, resumed or cancelled: centered quiet divider, clickable to inspect routines.
+            let verb: String = switch (activity.kind, activity.routineChange) {
+            case (.unschedule, _): "Cancelled routine"
+            case (_, .paused): "Paused routine"
+            case (_, .resumed): "Resumed routine"
+            case (_, .edited): "Updated routine"
+            case (_, .scheduled), (_, nil): "Scheduled routine"
+            }
+            Button {
+                showsRoutines = true
+            } label: {
+                HStack(spacing: 5) {
+                    Text(verb)
+                    Image(systemName: symbol).font(Theme.Glyph.cardLine)
+                    Text(activity.subject)
+                        .foregroundStyle(hoveringRoutine ? Theme.text : Theme.text.opacity(0.9))
+                        .fontWeight(.medium)
+                    if let when = activity.output, !when.isEmpty {
+                        Text("· \(when)")
+                            .foregroundStyle(Theme.tertiary)
+                    }
+                }
+                .font(Theme.rowDetail)
+                .foregroundStyle(Theme.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(Theme.hover.shown(when: hoveringRoutine), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.quiet)
+            .onHover { hoveringRoutine = $0 }
+            .animation(Theme.quick, value: hoveringRoutine)
+            .clickable()
+            .help("Manage routines")
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .sheet(isPresented: $showsRoutines) {
+                if let agent = model.agent(agentID) {
+                    RoutinesSheet(agent: agent)
+                }
+            }
+            .accessibilityElement(children: .combine)
         } else if isCompact {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Image(systemName: symbol)
                     .font(Theme.Glyph.cardLine)
-                Text(title)
+                    .frame(width: Theme.Render.stepIcon)
+                quietTitle
                     .font(Theme.rowDetail)
                     .lineLimit(2)
+                    .help(activity.kind == .search ? activity.subject : "")
                 // Show only finds a file that is still there.
                 if activity.kind == .write, let file = try? model.workspace(for: agentID).resolve(activity.subject),
                    FileManager.default.fileExists(atPath: file.path) {
@@ -250,6 +416,7 @@ struct ActivityCard: View {
             }
             .foregroundStyle(Theme.tertiary)
             .padding(.leading, 4)
+            .frame(minHeight: Theme.Render.stepLine)
         } else {
             card
         }
@@ -266,8 +433,8 @@ struct ActivityCard: View {
                         .foregroundStyle(Theme.secondary)
                 }
                 Text(title)
-                    .font(Theme.cardHeader)
-                    .foregroundStyle(Theme.secondary)
+                    .font(activity.status == .waiting ? Theme.cardTitle : Theme.cardHeader)
+                    .foregroundStyle(activity.status == .waiting ? Theme.text : Theme.secondary)
                 Spacer(minLength: 8)
                 if let job = activity.jobID, activity.status == .running {
                     // A job runs beside the conversation: how long so far, and the person's Stop.
@@ -285,7 +452,7 @@ struct ActivityCard: View {
             if activity.kind == .loginRequest {
                 if activity.status == .waiting {
                     if let reason = activity.reason, !reason.isEmpty {
-                        Text(reason).font(Theme.rowDetail).foregroundStyle(Theme.secondary)
+                        Text(reason.sentenceStart).font(Theme.rowDetail).foregroundStyle(Theme.secondary)
                     }
                     LoginForm(site: activity.subject, cardID: message.id)
                 } else if let output = activity.output {
@@ -305,7 +472,16 @@ struct ActivityCard: View {
                 }
             } else if activity.kind == .cloudComputer {
                 cloudComputerDetail
-            } else if activity.kind != .edit, activity.kind != .lookAt {
+            } else if let consent = activity.desktopConsent {
+                desktopConsentDetailView(consent)
+            } else if activity.kind == .picture {
+                Text(activity.subject)
+                    .font(Theme.body)
+                    .foregroundStyle(Theme.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if activity.kind != .edit,
+                      !(activity.kind == .lookAt && activity.subject.caseInsensitiveCompare(activity.app ?? "") == .orderedSame) {
                 Text(activity.subject)
                     .font(Theme.codeFont)
                     .foregroundStyle(Theme.text)
@@ -318,7 +494,7 @@ struct ActivityCard: View {
             }
 
             if let reason = activity.reason, !reason.isEmpty, activity.status == .waiting, activity.kind != .loginRequest {
-                Text(reason)
+                Text(reason.sentenceStart)
                     .font(Theme.rowDetail)
                     .foregroundStyle(Theme.secondary)
             }
@@ -333,7 +509,7 @@ struct ActivityCard: View {
                             .buttonStyle(SecondaryButtonStyle())
                     }
                     Spacer()
-                    Button("Not now") { model.resolveApproval(message.id, approve: false) }
+                    Button("Not Now") { model.resolveApproval(message.id, approve: false) }
                         .buttonStyle(SecondaryButtonStyle())
                     Button("I’m done") { model.resolveApproval(message.id, approve: true) }
                         .buttonStyle(PrimaryButtonStyle())
@@ -350,13 +526,6 @@ struct ActivityCard: View {
                     .buttonStyle(PrimaryButtonStyle())
                     .help("\(approvalActionLabel) (⌥⌘↩)")
                 }
-            } else if activity.kind == .edit, activity.status == .done, let output = activity.output {
-                DiffText(diff: output, expanded: expanded) { expanded.toggle() }
-                RestoreButton(message: message, activity: activity, agentID: agentID, label: "Restore")
-            } else if activity.kind == .git, activity.status == .done,
-                      (activity.subject == "diff" || activity.subject == "show"),
-                      let output = activity.output, !output.isEmpty {
-                DiffText(diff: output, expanded: expanded) { expanded.toggle() }
             } else if let output = activity.output, !output.isEmpty {
                 Button {
                     expanded.toggle()
@@ -376,7 +545,7 @@ struct ActivityCard: View {
         .padding(.vertical, 12)
         .frame(maxWidth: Theme.cardWidth, alignment: .leading)
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: activity.status == .waiting ? Theme.askRadius : 14, style: .continuous)
                 .strokeBorder(activity.status == .waiting ? Theme.tint(.amber).opacity(0.55) : Theme.hairlineStrong, lineWidth: 1)
         )
         .animation(Theme.settle, value: activity.status)
@@ -451,7 +620,7 @@ struct SecondaryButtonStyle: ButtonStyle {
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 14)
                 .frame(height: 30)
-                .background(hovering && isEnabled ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Theme.hover.shown(when: hovering && isEnabled), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairlineStrong, lineWidth: 1))
                 .opacity(isEnabled ? 1 : 0.45)
                 .contentShape(RoundedRectangle(cornerRadius: 8))

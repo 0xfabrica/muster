@@ -10,17 +10,18 @@ struct ChatView: View {
     var initialReply = false
     let onEdit: () -> Void
     @State private var draft = ""
+    @State private var edit: AppModel.PromptEdit?
     /// How many rows are drawn, from the end. A long chat draws its latest page; Show earlier
     /// adds a page. Drawing dozens of tall bubbles at once is what makes switching chats lag.
     @State private var shownRows = ConversationPage.initial
     /// A message the panel's Work asked to see, until the chat has brought it into view.
     @State private var revealing: UUID?
     /// The message the next one answers, shown above the composer until it is sent or dismissed.
-    @State private var replyingTo: ChatMessage?
+    private var replyingTo: ChatMessage? { model.replyTarget(in: .chat(agent.id)) }
     /// The teammate panel stays open or closed across teammates and launches.
     @AppStorage("showsTeammatePanel") private var showsPanel = false
     /// As wide as the person last dragged it.
-    @AppStorage("teammatePanelWidth") private var panelWidth = Double(Theme.panelWidth)
+    @AppStorage("teammatePanelWidth") private var panelWidth: Double?
     /// The first reply that arrived while the person was elsewhere, taken as the chat opens: the
     /// "New" line sits above it until they write.
     @State private var firstNew: UUID?
@@ -48,10 +49,10 @@ struct ChatView: View {
     private var isStreaming: Bool { model.isStreaming(agent.id) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ChatHeader(agent: agent, isWorking: isStreaming, showsPanel: $showsPanel, onEdit: onEdit)
-
-            HStack(spacing: 0) {
+        GeometryReader { area in
+            let panel = PanelLayout(available: area.size.width, preferred: panelWidth)
+            let floating = showsPanel && panel.overlaysChat
+            ZStack(alignment: .trailing) {
                 conversation
                     .overlay(alignment: .topTrailing) {
                         if showingFind {
@@ -63,15 +64,47 @@ struct ChatView: View {
                                 onNext: { stepFind(1) },
                                 onClose: closeFind
                             )
-                            .padding(.top, 10)
+                            .padding(.top, Theme.titleBand + 4)
                             .padding(.trailing, 14)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                         }
                     }
+                    .overlay(alignment: .top) {
+                        ChatHeader(agent: agent, isWorking: isStreaming, toolsBesideTitle: true)
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        ChatTools(agent: agent, showsPanel: $showsPanel, floating: floating, onEdit: onEdit)
+                    }
+                    .padding(.trailing, showsPanel && !floating ? panel.width + Theme.panelDivider : 0)
+                    .disabled(floating)
+                    .accessibilityHidden(floating)
+                if floating {
+                    Theme.panelScrim
+                        .onTapGesture { showsPanel = false }
+                        .accessibilityHidden(true)
+                }
                 if showsPanel {
-                    PanelEdge(width: $panelWidth)
-                    TeammatePanel(agent: agent, isWorking: isStreaming, width: panelWidth, now: now, onEdit: onEdit) { revealing = $0 }
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                    HStack(spacing: 0) {
+                        if !floating {
+                            PanelEdge(layout: panel, preferred: $panelWidth)
+                        }
+                        TeammatePanel(
+                            agent: agent,
+                            isWorking: isStreaming,
+                            width: panel.width,
+                            now: now,
+                            onEdit: onEdit,
+                            onClose: { showsPanel = false }
+                        ) {
+                            revealing = $0
+                            if floating { showsPanel = false }
+                        }
+                        .background {
+                            Theme.sidebar
+                                .shadow(color: Theme.panelShadow.shown(when: floating), radius: Theme.panelBlur)
+                        }
+                    }
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
             .animation(reduceMotion ? nil : Theme.settle, value: showsPanel)
@@ -103,6 +136,9 @@ struct ChatView: View {
             guard model.selectedAgentID == agent.id, showingFind else { return }
             stepFind(-1)
         }
+        .sheet(item: $edit) { revision in
+            PromptEditor(edit: revision)
+        }
         .onAppear(perform: open)
         .onDisappear(perform: saveScrollPlace)
         .task(id: agent.id) {
@@ -115,16 +151,17 @@ struct ChatView: View {
             if messages.isEmpty {
                 if model.call?.agentID == agent.id {
                     CallBar(agent: agent)
-                        .padding(.top, 10)
+                        .padding(.top, Theme.titleBand)
                 }
                 AgentIntro(agent: agent) { draft = $0 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background { DotField(light: Theme.Dots.corner, ink: Theme.text.opacity(0.35)) }
                 composerBlock
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
                         timeline
-                            .environment(\.conversationScroller, ConversationScroller(conversation: agent.id, proxy: proxy))
+                            .environment(\.conversationScroller, ConversationScroller(conversation: agent.id, proxy: proxy, target: $revealing))
                             .environment(\.messageFlowActions, MessageFlowActions(
                                 owner: agent.id,
                                 canRegenerate: model.canRegenerateLastReply(in: agent.id),
@@ -135,7 +172,7 @@ struct ChatView: View {
                     }
                     .scrollIndicators(.automatic)
                     .conversationAnchor(startAtBottom: model.scrollPlaces[agent.id]?.atBottom ?? true)
-                    .followsBottom(proxy, to: BottomAnchor.id, isAtBottom: $isAtBottom)
+                    .followsBottom(startAtBottom: model.scrollPlaces[agent.id]?.atBottom ?? true, isAtBottom: $isAtBottom)
                     .tracksTopVisibleID { topID in
                         scrollTracker.topVisibleID = topID
                         guard !scrollTracker.restoringScroll else { return }
@@ -189,12 +226,15 @@ struct ChatView: View {
                         // After the insertion animation has laid the new row out.
                         DispatchQueue.main.async { proxy.scrollTo(BottomAnchor.id, anchor: .bottom) }
                     }
+                    // The conversation starts under the name and scrolls on behind it.
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        if model.call?.agentID == agent.id {
-                            CallBar(agent: agent)
-                                .padding(.top, 10)
-                                .padding(.bottom, 6)
-                                .frame(maxWidth: .infinity)
+                        VStack(spacing: 0) {
+                            Color.clear.frame(height: Theme.titleBand)
+                            if model.call?.agentID == agent.id {
+                                CallBar(agent: agent)
+                                    .padding(.bottom, 6)
+                                    .frame(maxWidth: .infinity)
+                            }
                         }
                     }
                     // The field floats over the end of the conversation, which scrolls on under
@@ -217,6 +257,7 @@ struct ChatView: View {
                         .modifier(UnderGlass())
                     }
                     .modifier(SoftBottomEdge())
+                    .modifier(PlainTopEdge())
                 }
             }
         }
@@ -228,12 +269,9 @@ struct ChatView: View {
         }
         .animation(Theme.quick, value: isDroppingFiles)
         .dropDestination(for: URL.self) { items, _ in
-            let files = items.filter { $0.isFileURL && !$0.hasDirectoryPath }
+            let files = items.filter(\.isFileURL)
             guard !files.isEmpty else { return false }
-            NotificationCenter.default.post(
-                name: .musterAttachDroppedFiles, object: nil,
-                userInfo: ["targetID": agent.id, "urls": files]
-            )
+            model.attachFiles(files, in: .chat(agent.id))
             return true
         } isTargeted: { targeted in
             isDroppingFiles = targeted
@@ -245,7 +283,7 @@ struct ChatView: View {
     private var timeline: some View {
         // Not lazy: a lazy stack guesses the height of rows it has not drawn, and with tall replies
         // near the end the bottom anchor lands past them on blank space.
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Theme.Conversation.timelineGap) {
             let page = TimelineRow.page(messages, limit: shownRows, live: isStreaming)
             let rows = page.rows
             let tail = foldTail(rows)
@@ -268,7 +306,7 @@ struct ChatView: View {
                     item: item, agentID: agent.id, tint: agent.tint, isStreaming: isStreaming,
                     isLast: index == rows.count - 1, isLive: isLive, tail: tail,
                     thinkingSince: isLive ? tail.flatMap { model.thinking[$0] } : nil,
-                    reply: ReplyAction(owner: agent.id, replyingTo: $replyingTo)
+                    reply: ReplyAction(place: .chat(agent.id), model: model)
                 )
                 .equatable()
                 .environment(\.localFileRoot, fileRoot)
@@ -292,6 +330,7 @@ struct ChatView: View {
         .padding(.vertical, 20)
         .frame(maxWidth: Theme.readingWidth + 56)
         .frame(maxWidth: .infinity)
+        .tellsNarrow()
     }
 
     /// The message field with what sits around it: a missing key, a reply, the footer.
@@ -306,7 +345,11 @@ struct ChatView: View {
                 }
                 VStack(spacing: 0) {
                     if let replyingTo {
-                        ReplyBanner(quote: model.quote(replyingTo, speaker: agent.id)) { self.replyingTo = nil }
+                        ReplyBanner(quote: model.quote(replyingTo, speaker: agent.id), reveal: {
+                            revealing = replyingTo.id
+                        }, onClose: {
+                            model[composer: .chat(agent.id)].replyID = nil
+                        })
                             .transition(.opacity.combined(with: .offset(y: 10)))
                     }
                     Composer(
@@ -314,6 +357,7 @@ struct ChatView: View {
                         text: $draft,
                         place: .chat(agent.id),
                         isStreaming: isStreaming,
+                        accentTint: agent.tint,
                         onSend: send,
                         onStop: { model.stop(agent.id) },
                         onSlashCommand: runSlashCommand
@@ -353,7 +397,9 @@ struct ChatView: View {
         } else if draft.isEmpty {
             draft = model.draft(for: agent.id)
         }
-        if initialReply { replyingTo = messages.last { $0.role == .assistant && !$0.content.isEmpty } }
+        if initialReply {
+            model[composer: .chat(agent.id)].replyID = messages.last { $0.role == .assistant && !$0.content.isEmpty }?.id
+        }
         // Defer markRead one runloop tick so opening an unread chat never triggers a synchronous
         // second layout pass of Sidebar + ChatView on the very same click.
         let targetID = agent.id
@@ -405,13 +451,10 @@ struct ChatView: View {
         model.scrollPlaces[agent.id] = .bottom
         model.send(draft, to: agent.id, references: references, replyingTo: replyingTo?.id)
         draft = ""
-        replyingTo = nil
     }
 
     private func editMessage(_ message: ChatMessage) {
-        guard let restored = model.rewindToEdit(messageID: message.id, in: agent.id) else { return }
-        draft = restored
-        replyingTo = nil
+        edit = model.prepareEdit(message.id, in: agent.id)
     }
 
     private func runSlashCommand(_ command: SlashCommand) {
@@ -420,7 +463,7 @@ struct ChatView: View {
         case .retry: model.regenerateLastReply(in: agent.id)
         case .copy: TranscriptSharing.copy(agent, from: model)
         case .export: TranscriptSharing.export(agent, from: model)
-        case .clear: model.clearConversation(agent.id)
+        case .clear: Removal.conversation(with: agent, in: model).ask()
         case .synthesize, .review: break
         }
     }
@@ -431,7 +474,7 @@ private extension TimelineRow {
     var last: ChatMessage {
         switch self {
         case let .message(message): message
-        case let .steps(steps), let .chain(steps): steps[steps.count - 1]
+        case let .steps(steps), let .chain(steps), let .postDrafts(steps): steps[steps.count - 1]
         }
     }
 }

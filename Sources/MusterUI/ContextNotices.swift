@@ -37,12 +37,12 @@ struct ContextWarning: View {
             Text("Context \(use.percent)% full")
                 .font(Theme.rowDetail)
                 .foregroundStyle(Theme.text)
-            Text("Older messages get summarised soon.")
+            Text("Older messages get summarized soon.")
                 .font(Theme.rowDetail)
                 .foregroundStyle(Theme.secondary)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            Button("Compact now") { model.compactNow(agentID) }
+            Button("Compact Now") { model.compactNow(agentID) }
                 .buttonStyle(.pill)
                 .disabled(isStreaming)
             Button {

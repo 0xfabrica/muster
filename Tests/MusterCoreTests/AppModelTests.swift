@@ -90,6 +90,54 @@ struct AppModelTests {
         }
     }
 
+    @Test func selectedBrainIsPersistedAndReceivesTheNextRequest() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let openAI = ScriptedProvider(text: "Ready")
+        let model = try crew(["OpenAI": openAI])
+        let agent = try #require(model.agents.first)
+        let provider = try #require(model.providers.first { $0.name == "OpenAI" })
+        let name = "gpt-5.4-mini-2026-03-17"
+        var edited = agent
+        edited.role = "Recently edited"
+        model.updateAgent(edited)
+        model.selectBrain(for: agent.id, providerID: provider.id, model: name)
+        model.flushSave()
+        let saved = try #require(try store.load()?.agents.first { $0.id == agent.id })
+        #expect(saved.providerID == provider.id)
+        #expect(saved.model == name)
+        #expect(saved.role == edited.role)
+        model.send("Hello", to: agent.id)
+        await model.waitForReply(agent.id)
+        #expect(openAI.received.map(\.model) == [name])
+    }
+
+    @Test func selectBrainTogglesClaudeCodeFullAccessOnEnterAndExit() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var state = AppState.initial()
+        if !state.providers.contains(where: { $0.id == LocalBrain.claudeCode.providerID }) {
+            state.providers.append(LocalBrain.claudeCode.preset())
+        }
+        try store.save(state)
+        let model = AppModel.offline(store: store, secrets: MemorySecrets.keyed)
+        let agent = try #require(model.agents.first)
+        let openAI = try #require(model.providers.first { $0.name == "OpenAI" })
+
+        #expect(!agent.fullAccess)
+        model.selectBrain(for: agent.id, providerID: LocalBrain.claudeCode.providerID, model: "claude-opus-5-6")
+        let onClaude = try #require(model.agent(agent.id))
+        #expect(onClaude.providerID == LocalBrain.claudeCode.providerID)
+        #expect(onClaude.model == "claude-opus-5-6")
+        #expect(onClaude.fullAccess)
+        #expect(onClaude.trustsWeb)
+
+        model.selectBrain(for: agent.id, providerID: openAI.id, model: "gpt-6.3-astra")
+        let backOnAPI = try #require(model.agent(agent.id))
+        #expect(backOnAPI.providerID == openAI.id)
+        #expect(backOnAPI.model == "gpt-6.3-astra")
+        #expect(!backOnAPI.fullAccess)
+        #expect(!backOnAPI.trustsWeb)
+    }
+
     @Test func sendStreamsTheReplyAndPersistsIt() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let provider = ScriptedProvider(text: "Hola", ", ", "equipo")

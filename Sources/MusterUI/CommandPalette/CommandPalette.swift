@@ -325,7 +325,7 @@ private struct PaletteRow: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(
-                active ? Color.accentColor : Color.clear,
+                Color.accentColor.shown(when: active),
                 in: RoundedRectangle(cornerRadius: 9, style: .continuous)
             )
             .contentShape(Rectangle())

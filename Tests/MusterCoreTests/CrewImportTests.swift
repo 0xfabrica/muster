@@ -34,6 +34,14 @@ struct CrewImportTests {
         #expect(CrewSource.markdownAgent("---\ndescription: x\n---\nbody", index: 0) == nil)
     }
 
+    @Test func aFileOfAnotherKindIsTurnedAway() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let film = directory.appendingPathComponent("holiday.mov")
+        try Data("not a teammate".utf8).write(to: film)
+        #expect(throws: CrewSource.Problem.nothingFound) { try CrewSource.read(film) }
+    }
+
     @Test func aProjectsAgentFolderIsPreviewedBeforeAnythingChanges() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let model = try model()

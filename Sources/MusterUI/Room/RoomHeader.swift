@@ -11,7 +11,7 @@ struct RoomHeader: View, Equatable {
     let project: URL?
     let hasGitRepo: Bool
     let members: [Agent]
-    let speakerID: UUID?
+    let speakerIDs: [UUID]
     let isBusy: Bool
     let canSynthesize: Bool
     let hasMessages: Bool
@@ -32,7 +32,7 @@ struct RoomHeader: View, Equatable {
     @State private var chipSpace: CGFloat = 0
 
     init(
-        room: Room, hasGitRepo: Bool, members: [Agent], speakerID: UUID?, isBusy: Bool, canSynthesize: Bool,
+        room: Room, hasGitRepo: Bool, members: [Agent], speakerIDs: [UUID], isBusy: Bool, canSynthesize: Bool,
         hasMessages: Bool, memoryCount: Int,
         onQuickReview: @escaping (String) -> Void, onReviewPR: @escaping () -> Void,
         onSynthesize: @escaping () -> Void, onHandOffFixes: @escaping (UUID) -> Void,
@@ -47,7 +47,7 @@ struct RoomHeader: View, Equatable {
         self.project = room.projectURL
         self.hasGitRepo = hasGitRepo
         self.members = members
-        self.speakerID = speakerID
+        self.speakerIDs = speakerIDs
         self.isBusy = isBusy
         self.canSynthesize = canSynthesize
         self.hasMessages = hasMessages
@@ -68,14 +68,14 @@ struct RoomHeader: View, Equatable {
     nonisolated static func == (lhs: RoomHeader, rhs: RoomHeader) -> Bool {
         lhs.roomID == rhs.roomID && lhs.name == rhs.name && lhs.project == rhs.project
             && lhs.hasGitRepo == rhs.hasGitRepo
-            && lhs.members == rhs.members && lhs.speakerID == rhs.speakerID
+            && lhs.members == rhs.members && lhs.speakerIDs == rhs.speakerIDs
             && lhs.isBusy == rhs.isBusy && lhs.canSynthesize == rhs.canSynthesize
             && lhs.hasMessages == rhs.hasMessages && lhs.memoryCount == rhs.memoryCount
     }
 
     var body: some View {
         HStack(spacing: 10) {
-            RoomAvatar(members: members, size: 26, speakerID: speakerID)
+            RoomAvatar(members: members, size: 26, speakerIDs: speakerIDs)
             Text(name)
                 .font(Theme.title)
                 .foregroundStyle(Theme.text)
@@ -86,7 +86,7 @@ struct RoomHeader: View, Equatable {
             Color.clear
                 .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chipSpace = $0 }
-                .overlay(alignment: .leading) { chips(fit).animation(Theme.settle, value: speakerID) }
+                .overlay(alignment: .leading) { chips(fit).animation(Theme.settle, value: speakerIDs) }
                 .padding(.trailing, 8)
             RoomProjectMenu(roomID: roomID, current: project)
             RoomReviewMenu(
@@ -129,7 +129,7 @@ struct RoomHeader: View, Equatable {
                 RoomMemberChip(
                     member: member,
                     roomID: roomID,
-                    isSpeaking: member.id == speakerID,
+                    isSpeaking: speakerIDs.contains(member.id),
                     showBrain: layout == 0,
                     reduceMotion: reduceMotion,
                     onEditMember: onEditMember
@@ -206,7 +206,7 @@ private struct RoomMemberChip: View {
             .padding(.horizontal, 6)
             .frame(height: 24)
             .background(
-                hovering || open ? Theme.hover : Color.clear,
+                Theme.hover.shown(when: hovering || open),
                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)
             )
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -217,11 +217,12 @@ private struct RoomMemberChip: View {
         .animation(Theme.quick, value: hovering)
         .clickable()
         .accessibilityLabel("\(member.name) on \(modelLabel)")
-        .help("\(member.name) on \(modelLabel) — click to switch brain or edit")
+        .help("\(member.name) on \(modelLabel). Click to change its brain or edit it")
         .popover(isPresented: $open, arrowEdge: .bottom) {
             RoomMemberPopover(agentID: member.id, roomID: roomID, onEdit: onEditMember) {
                 open = false
             }
+            .popoverSurface()
         }
     }
 }
@@ -247,7 +248,7 @@ private struct RoomMemberOverflowChip: View {
                 .foregroundStyle(hovering ? Theme.text : Theme.tertiary)
                 .padding(.horizontal, 6)
                 .frame(height: 24)
-                .background(hovering ? Theme.hover : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(Theme.hover.shown(when: hovering), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .menuStyle(.button)
         .buttonStyle(.quiet)
@@ -508,7 +509,7 @@ struct RoomProjectMenu: View {
             .padding(.horizontal, current == nil ? 7 : 9)
             .frame(height: 26)
             .background(
-                hovering ? Theme.hover : (current != nil ? Theme.raised : Color.clear),
+                (hovering ? Theme.hover : Theme.raised).shown(when: hovering || current != nil),
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
             )
             .overlay {

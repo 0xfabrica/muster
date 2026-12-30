@@ -9,25 +9,28 @@ struct RunLine: View {
     let shown: String
     @State private var expanded = false
     @State private var hovering = false
+    @State private var reader = false
+    @State private var copied = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var failed: Bool { activity.status == .failed }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let command = activity.kind == .command
+        let output = activity.output ?? ""
+        let preview = command && (failed || expanded) ? CommandPreview(output) : nil
+        VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(Theme.settle) { expanded.toggle() }
+                withAnimation(reduceMotion ? nil : Theme.Render.transition) { expanded.toggle() }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: activity.kind == .command ? "terminal" : "globe")
                         .font(Theme.Glyph.cardLine)
                         .foregroundStyle(Theme.tertiary)
-                        .frame(width: 14)
-                    Text(activity.kind == .command ? "Ran" : "Read")
-                        .font(Theme.rowDetail)
-                        .foregroundStyle(Theme.tertiary)
+                        .frame(width: Theme.Render.stepIcon)
                     Text(shown)
                         .font(Theme.codeLine)
-                        .foregroundStyle(hovering ? Theme.secondary : Theme.tertiary)
+                        .foregroundStyle(hovering || failed ? Theme.text : Theme.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 8)
@@ -35,8 +38,9 @@ struct RunLine: View {
                         if activity.status == .running {
                             ProgressView().controlSize(.mini)
                         } else if failed {
-                            Text("Failed").foregroundStyle(Theme.danger)
-                        } else {
+                            Text(activity.commandExitCode.map { "Exit \($0)" } ?? "Failed").foregroundStyle(Theme.danger).fixedSize()
+                        }
+                        if activity.status != .running {
                             Image(systemName: "chevron.right")
                                 .font(Theme.Glyph.chevron)
                                 .rotationEffect(.degrees(expanded ? 90 : 0))
@@ -46,40 +50,56 @@ struct RunLine: View {
                     .foregroundStyle(Theme.tertiary)
                 }
                 // Its icon lines up with the quiet lines around it.
-                .padding(.leading, 4)
+                .padding(.leading, Theme.Render.stepInset)
                 .padding(.trailing, 8)
-                .frame(height: 28)
-                .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .frame(height: Theme.Render.stepLine)
+                .background(Theme.hover.shown(when: hovering), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
             .onHover { hovering = $0 }
-            .animation(Theme.quick, value: hovering)
+            .animation(reduceMotion ? nil : Theme.quick, value: hovering)
             .clickable()
             .help(expanded ? "Hide the output" : "Show the whole \(activity.kind == .command ? "command" : "address") and what came back")
 
+            if !expanded, failed, let diagnostic = preview?.diagnostic {
+                Text(diagnostic).font(Theme.codeSmall).foregroundStyle(Theme.danger)
+                    .lineLimit(2).padding(.leading, 26).padding(.bottom, 6)
+                    .textSelection(.enabled)
+            }
             if expanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(activity.subject)
-                        .font(Theme.codeLine)
-                        .foregroundStyle(Theme.text)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let output = activity.output, !output.isEmpty {
-                        Rectangle().fill(Theme.hairline).frame(height: 1)
-                        Text(output)
-                            .font(Theme.codeSmall)
-                            .foregroundStyle(failed ? Theme.danger : Theme.secondary)
-                            .textSelection(.enabled)
-                            .lineLimit(40)
-                            .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 0) {
+                    RenderBar(title: command ? "Command" : "Address", icon: command ? "terminal" : "globe") {
+                        RenderAction(title: command ? "Copy command" : "Copy URL", icon: "doc.on.doc", confirmed: copied) {
+                            Pasteboard.copy(activity.subject)
+                            copied = true
+                        }
+                        if !output.isEmpty {
+                            RenderAction(title: "View output", icon: "arrow.up.left.and.arrow.down.right", showTitle: true) {
+                                reader = true
+                            }
+                        }
+                    }
+                    Text(activity.subject).font(Theme.codeLine).foregroundStyle(Theme.text)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        .padding(Theme.Render.inset)
+                    if !output.isEmpty {
+                        Divider()
+                        Text(preview?.tail ?? output).font(Theme.codeSmall).foregroundStyle(Theme.secondary)
+                            .textSelection(.enabled).lineLimit(12)
+                            .padding(Theme.Render.inset)
+                        if let exit = activity.commandExitCode {
+                            Text("Exit \(exit)").font(Theme.meta).foregroundStyle(exit == 0 ? Theme.added : Theme.danger)
+                                .padding(.horizontal, Theme.Render.inset).padding(.bottom, 8)
+                        }
                     }
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .transition(.opacity)
+                .renderPanel().transition(.opacity)
             }
+        }
+        .settles($copied, to: false, after: 1.6)
+        .sheet(isPresented: $reader) {
+            CodeReader(title: shown, language: nil, source: output)
         }
         .frame(maxWidth: Theme.cardWidth, alignment: .leading)
     }
@@ -107,68 +127,6 @@ struct RestoreButton: View {
                     .foregroundStyle(Theme.tertiary)
             }
         }
-    }
-}
-
-/// An edit or git diff's changed lines: removed in red, added in green, hunk headers subtle.
-struct DiffText: View {
-    let diff: String
-    let expanded: Bool
-    let toggle: () -> Void
-
-    var body: some View {
-        let lines = diff.components(separatedBy: "\n")
-        let limit = expanded ? 80 : 8
-        Button(action: toggle) {
-            VStack(alignment: .leading, spacing: 1) {
-                ForEach(Array(lines.prefix(limit).enumerated()), id: \.offset) { _, line in
-                    Text(line.isEmpty ? " " : line)
-                        .font(Theme.codeSmall)
-                        .foregroundStyle(color(for: line))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 0.5)
-                        .background(tint(for: line), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                if !expanded, lines.count > limit {
-                    Text("\(lines.count - limit) more lines")
-                        .font(Theme.smallDetail)
-                        .foregroundStyle(Theme.tertiary)
-                        .padding(.top, 3)
-                        .padding(.horizontal, 4)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 8)
-            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.quiet)
-        .textSelection(.enabled)
-        .help(expanded ? "Show less" : "Show more")
-    }
-
-    private func isAddition(_ line: String) -> Bool {
-        line.hasPrefix("+") && !line.hasPrefix("+++")
-    }
-
-    private func isDeletion(_ line: String) -> Bool {
-        line.hasPrefix("-") && !line.hasPrefix("---")
-    }
-
-    private func color(for line: String) -> Color {
-        if isAddition(line) { return Theme.added }
-        if isDeletion(line) { return Theme.removed }
-        if line.hasPrefix("@@") || line.hasPrefix("diff --git") { return Theme.tint(.sky) }
-        return Theme.tertiary
-    }
-
-    private func tint(for line: String) -> Color {
-        if isAddition(line) { return Theme.added.opacity(0.09) }
-        if isDeletion(line) { return Theme.removed.opacity(0.09) }
-        return .clear
     }
 }
 
@@ -203,7 +161,7 @@ struct LoginForm: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 8)
-                Button("Not now") { model.resolveApproval(cardID, approve: false) }
+                Button("Not Now") { model.resolveApproval(cardID, approve: false) }
                     .buttonStyle(SecondaryButtonStyle())
                 Button("Save") {
                     do {

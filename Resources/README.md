@@ -1,23 +1,23 @@
 # Visual assets
 
-Muster draws its art in code, so there are no image files to maintain.
+Muster draws its characters in `Sources/MusterUI/AgentAvatar.swift`. The editor offers twelve
+silhouettes, twelve eye styles and twelve colors. Built-in characters default to **Flat**, with
+solid fills and a pair of white eyes that lean slightly. **Plush** adds soft lighting, fur at
+24 pt and above, blush and warm highlights. An explicit choice wins for either kind of character.
+Imported outlines still default to Plush and use the eye placement in the imported file.
 
-- **Teammate avatars** are characters drawn by `Sources/MusterUI/AgentAvatar.swift`. There are six
-  silhouettes (`Look`): bloom, pebble, star, drop, cloud and arch. They come in six colors (`Tint`),
-  have two dark pill eyes that blink, shift while the teammate works, and squint when something
-  fails.
-- **The app icon** is three of those characters peeking up from the bottom of the macOS tile
-  (`AppIconView.swift`). To regenerate it after changing the characters:
+The body and eyes are cached separately. Live faces use Core Animation for blinking, looking
+around and breathing. The gallery also includes imported samples and small sizes.
+
+```sh
+swift run MusterSnapshot build/snapshots/gallery.png --gallery --still
+swift run MusterSnapshot build/snapshots/gallery-dark.png --gallery --still --dark
+```
+
+The app icon uses three of these characters on the macOS tile. After changing their artwork,
+regenerate the PNG and the icon set.
 
 ```sh
 swift run MusterSnapshot Resources/AppIcon-1024.png --icon --dark
 ./scripts/make-icon.sh
 ```
-
-- To review every look in every color: `swift run MusterSnapshot build/snapshots/gallery.png --gallery`.
-
-The style rules: soft plush, never flat or outlined. Each body sits on a faint shadow, is lit from
-the upper left, and has short fur inside and along its edge (fur from 24 pt up; smaller ones keep
-only the light). Two dark upright pill eyes with a spark of light, a faint blush under them, no whites and no mouth;
-one silhouette per character. The eyes ease toward where they look, never jump; the body breathes. The body is drawn once
-and kept as a bitmap; only the eyes animate.

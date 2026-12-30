@@ -6,7 +6,8 @@ or `agents` folder), and want to move a whole crew between Macs.
 
 **One way in.** Import Teammates… (in the File menu, the sidebar's +, and at the end of the
 Library's teammates) takes a crew file, a teammate file, one Markdown agent
-or a folder of them; a folder is searched where those tools keep agents, not deeper. Whatever it
+or a folder of them. It opens a sheet that names those formats, shows a Markdown agent, and takes
+a drop or a choice, so nobody meets a file panel without knowing what it wants. A folder is searched where those tools keep agents, not deeper. Whatever it
 is becomes the same preview: each teammate with a box to tick, the name it takes here (a number
 after it when the crew already has one), what comes with it and the connectors this Mac lacks.
 Nothing changes until Add.

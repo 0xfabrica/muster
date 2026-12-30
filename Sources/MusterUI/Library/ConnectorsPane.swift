@@ -326,7 +326,7 @@ private struct CustomTile: View {
     }
 }
 
-/// Teammates from a crew or teammate file, or agents written in Markdown; shown before any is added.
+/// Opens the import sheet, which says what Muster can read before asking for a file.
 struct ImportTile: View {
     let onOpen: () -> Void
 
@@ -335,12 +335,12 @@ struct ImportTile: View {
             Tile(title: "Import teammates") {
                 ConnectorIcon(brand: nil, symbol: "square.and.arrow.down")
             } detail: {
-                Text("A crew file or Markdown agents")
+                Text("From another Mac, or agents written in Markdown")
                     .font(Theme.rowDetail)
                     .foregroundStyle(Theme.secondary)
                     .lineLimit(1)
             } trailing: {
-                PillLabel(text: "Choose")
+                PillLabel(text: "Import")
             }
         }
         .buttonStyle(PressableStyle())

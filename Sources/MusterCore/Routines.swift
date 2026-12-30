@@ -20,6 +20,9 @@ public struct Routine: Codable, Identifiable, Equatable, Sendable {
     /// Rehearsal mode: the routine only reads and reports what it would have done without changing
     /// anything until the person clicks "Let it act" (ADR 0056).
     public var dryRun: Bool
+    /// Set when the routine also has a local webhook that runs it now (ADR 0069). The secret part
+    /// of the address is in the Keychain, under this id; only the id is stored.
+    public var webhookID: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -31,7 +34,8 @@ public struct Routine: Codable, Identifiable, Equatable, Sendable {
         nextRun: Date,
         lastRun: Date? = nil,
         aloud: Bool = false,
-        dryRun: Bool = false
+        dryRun: Bool = false,
+        webhookID: UUID? = nil
     ) {
         self.id = id
         self.agentID = agentID
@@ -44,6 +48,7 @@ public struct Routine: Codable, Identifiable, Equatable, Sendable {
         self.aloud = aloud
         lastRunQuiet = false
         self.dryRun = dryRun
+        self.webhookID = webhookID
     }
 
     /// True when the routine's instructions ask it to draft, send, edit, write, run commands,
@@ -55,7 +60,7 @@ public struct Routine: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, agentID, title, instructions, schedule, enabled, nextRun, lastRun, aloud, setAt, lastRunQuiet, dryRun
+        case id, agentID, title, instructions, schedule, enabled, nextRun, lastRun, aloud, setAt, lastRunQuiet, dryRun, webhookID
     }
 
     public init(from decoder: Decoder) throws {
@@ -72,6 +77,7 @@ public struct Routine: Codable, Identifiable, Equatable, Sendable {
         setAt = try container.decodeIfPresent(Date.self, forKey: .setAt)
         lastRunQuiet = try container.decodeIfPresent(Bool.self, forKey: .lastRunQuiet) ?? false
         dryRun = try container.decodeIfPresent(Bool.self, forKey: .dryRun) ?? false
+        webhookID = try container.decodeIfPresent(UUID.self, forKey: .webhookID)
     }
 }
 
@@ -160,7 +166,7 @@ public struct Schedule: Codable, Equatable, Sendable {
                 days = "Weekends"
             } else {
                 let names = weekdays.sorted { Self.mondayFirst($0) < Self.mondayFirst($1) }.map { Self.shortNames[$0 - 1] }
-                days = names.count == 1 ? "\(Self.dayNames[weekdays.first! - 1])s" : ListFormatter.localizedString(byJoining: names)
+                days = names.count == 1 ? "\(Self.dayNames[weekdays.first! - 1])s" : names.inWords
             }
             return "\(days) at \(time)"
         }
@@ -188,4 +194,9 @@ public struct Schedule: Codable, Equatable, Sendable {
         }
         return result.count == 7 ? [] : result
     }
+}
+
+extension [String] {
+    /// "A, B and C". The interface is in English whatever the Mac's language is.
+    public var inWords: String { formatted(.list(type: .and).locale(Locale(identifier: "en_GB"))) }
 }

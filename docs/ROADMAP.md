@@ -17,6 +17,10 @@ exception (ADR 0006).
 
 ## Next
 
+- **[Other apps on this Mac](specs/0004-other-apps.md)**: ask a teammate by voice to point
+  out a control, preview an edit or make an approved change without leaving the current app.
+  Start with read-only guidance. Keep each action behind its own card.
+
 - **A teammate's own screen**: each teammate that needs a desktop gets a small virtual Mac of its
   own (a light VM on Apple's Virtualization framework, started on demand and stopped when idle),
   so it can use apps without touching the person's screen. Off unless the person switches it on,
@@ -31,8 +35,6 @@ exception (ADR 0006).
 
 ## Later
 
-- **Gemini CLI as a brain**: Google's own CLI, signed in with a Google account and its free quota,
-  run like Codex (ADR 0044). For people who have it; to be tried on a Mac that does first.
 - **Muster on the iPhone**: the Mac stays the brain (keys, projects, commands, connectors); the
   phone is a remote for it: the crew, chats, calls, and approving cards, with a push when a
   teammate finishes or needs you. They talk through the person's own iCloud (CloudKit's private

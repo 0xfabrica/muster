@@ -32,6 +32,7 @@ struct ModelPickerButton: View {
         .popover(isPresented: $open, arrowEdge: .bottom) {
             ModelList(providerID: providerID, selection: $selection) { open = false }
                 .environment(model)
+                .popoverSurface()
         }
     }
 }
@@ -49,13 +50,24 @@ private struct ModelList: View {
 
     private var isChatGPTPlan: Bool { providerID == ChatGPTPlan.providerID }
 
+    private var allNames: [String] {
+        model.modelChoices(for: providerID)
+    }
+
+    private var frontierNames: [String] {
+        model.frontierModelChoices(for: providerID, including: selection)
+    }
+
     private var names: [String] {
-        let all = model.modelChoices(for: providerID)
-        guard !typed.isEmpty else { return all }
-        return all.filter { id in
+        guard !typed.isEmpty else { return frontierNames }
+        return allNames.filter { id in
             id.localizedCaseInsensitiveContains(typed)
                 || displayTitle(for: id).localizedCaseInsensitiveContains(typed)
         }
+    }
+
+    private var hiddenCount: Int {
+        max(0, allNames.count - frontierNames.count)
     }
 
     /// The names the account actually has, when the provider answered; nil before that. Only
@@ -106,25 +118,17 @@ private struct ModelList: View {
         return true
     }
 
-    private var statusBanner: (text: String, ready: Bool)? {
+    /// What stands in the way of the list; a list that is there says so by itself.
+    private var problem: String? {
         guard let config = model.provider(providerID) else { return nil }
         if isChatGPTPlan {
             if !model.isChatGPTSignedIn {
-                return ("Sign in to ChatGPT plan in Settings ▸ Brains to detect your plan’s models.", false)
-            }
-            let detectedCount = max(0, (availability?.count ?? 1) - 1)
-            if detectedCount > 0 {
-                let plan = model.chatGPTLink?.planTier.map { "ChatGPT \($0.title)" } ?? "Your ChatGPT plan"
-                return ("\(plan) · \(detectedCount) \(detectedCount == 1 ? "model" : "models") detected", true)
+                return "Sign in to ChatGPT plan in Settings ▸ Brains to see your plan’s models."
             }
             return nil
         }
         if config.requiresKey && model.apiKey(for: providerID).isEmpty {
-            return ("Add your \(config.name) key in Settings ▸ Brains to detect available models.", false)
-        }
-        let detected = model.offeredModels[providerID] ?? []
-        if !detected.isEmpty {
-            return ("\(config.name) · \(detected.count) \(detected.count == 1 ? "model" : "models") detected", true)
+            return "Add your \(config.name) key in Settings ▸ Brains to see its models."
         }
         return nil
     }
@@ -162,18 +166,18 @@ private struct ModelList: View {
                     }
                     .buttonStyle(PressableStyle())
                     .clickable()
-                    .help("Refresh detected models")
+                    .help("Refresh the list")
                 }
             }
             .padding(.horizontal, 12)
             .frame(height: 36)
             Rectangle().fill(Theme.hairline).frame(height: 1)
-            if let banner = statusBanner {
+            if let problem {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(banner.ready ? Theme.tint(.sage) : Theme.tint(.amber))
+                        .fill(Theme.tint(.amber))
                         .frame(width: 6, height: 6)
-                    Text(banner.text)
+                    Text(problem)
                         .font(Theme.pickerDetail)
                         .foregroundStyle(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -198,6 +202,14 @@ private struct ModelList: View {
                             isOn: name == selection,
                             isAvailable: !missing
                         ) { pick(name) }
+                    }
+                    if typed.isEmpty, hiddenCount > 0 {
+                        Text("The newest models. Search to see all \(allNames.count).")
+                            .font(Theme.pickerDetail)
+                            .foregroundStyle(Theme.tertiary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
                     }
                     if names.isEmpty, typed.isEmpty, !loading {
                         Text("This provider lists no models. Type the one you want.")
@@ -254,7 +266,7 @@ private struct ModelRow: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(highlighted ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(Color.accentColor.shown(when: highlighted), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

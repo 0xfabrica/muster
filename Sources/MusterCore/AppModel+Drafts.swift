@@ -11,17 +11,50 @@ extension AppModel {
             let subject: String?
             let body: String?
             let channel: String?
+            let reply_to_url: String?
+            let source_excerpt: String?
         }
         guard let arguments = try? JSONDecoder().decode(Arguments.self, from: Data(call.arguments.utf8)),
               let body = arguments.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return "A draft needs a body." }
-        let draft = Draft(
+        var draft = Draft(
             kind: call.name == "draft_email" ? .email : .message,
             to: arguments.to ?? [], cc: arguments.cc ?? [],
             subject: arguments.subject ?? "", body: body, channel: arguments.channel
         )
+        var photoURL: String?
+        if let source = arguments.reply_to_url {
+            guard draft.kind == .message, let post = Draft.XPost(url: source, excerpt: arguments.source_excerpt) else {
+                return "Error: use the original HTTPS post URL, including its author and status ID."
+            }
+            draft.channel = "X"
+            // Only a matching API read can supply identity, verification and the original text.
+            if let original = xSources[agent.id]?.last(where: {
+                $0.id == post.id && $0.authorHandle.caseInsensitiveCompare(post.handle) == .orderedSame
+            }) {
+                draft.replyToPost = Draft.XPost(url: source, excerpt: original.text)
+                draft.replyToPost?.displayName = original.authorName
+                draft.replyToPost?.verified = original.authorVerified
+                if let stamp = original.createdAt {
+                    draft.replyToPost?.postedAt = try? Date(stamp, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: stamp.contains(".")))
+                }
+                photoURL = original.authorPhotoURL
+            } else {
+                draft.replyToPost = post
+            }
+        }
         let card = ChatMessage(role: .assistant, content: "", draft: draft)
         append(card, to: agent.id)
+        if let photoURL {
+            let generation = xVerificationGeneration
+            Task { [weak self, xFetch] in
+                guard let self, self.xVerificationGeneration == generation,
+                      let photo = await XAPI.profilePhoto(photoURL, fetch: xFetch),
+                      self.xVerificationGeneration == generation else { return }
+                self.updateMessage(card.id, in: agent.id) { $0.draft?.replyToPost?.photo = photo }
+                self.save()
+            }
+        }
         // Work taken on from a room: the draft shows there too, where the person is looking.
         if let roomID = workingFor[agent.id], room(roomID) != nil {
             // Words too: the others read the room as text, and an empty line is swept away.
@@ -266,7 +299,9 @@ extension AppModel {
     /// The person edits a draft card, or opens, copies or discards it.
     public func updateDraft(_ messageID: UUID, of agentID: UUID, _ change: (inout Draft) -> Void) {
         updateMessage(messageID, in: agentID) { message in
-            guard var draft = message.draft else { return }
+            guard var draft = message.draft,
+                  !publishingXDraftIDs.contains(messageID),
+                  !draft.isXDraft || (draft.status != .sent && draft.publishedURL == nil) else { return }
             change(&draft)
             message.draft = draft
         }

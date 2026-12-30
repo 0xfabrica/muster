@@ -10,7 +10,6 @@ import SwiftUI
 struct ConversationRow: View, Equatable {
     @Environment(AppModel.self) private var model
     @Environment(\.conversationScroller) private var scroller
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let item: TimelineRow
     let agentID: UUID
     let tint: Tint
@@ -38,12 +37,14 @@ struct ConversationRow: View, Equatable {
         switch item {
         case let .steps(steps):
             StepsRow(steps: steps, agentID: agentID, isLive: isLive, thinkingSince: thinkingSince)
+        case let .postDrafts(posts):
+            PostDraftsRow(messages: posts, agentID: agentID)
         case let .chain(handoffs):
-            ChainRow(handoffs: handoffs, isStreaming: isStreaming)
+            ChainRow(handoffs: handoffs, askerID: agentID, isStreaming: isStreaming)
         case let .message(message):
             if let quote = message.replyTo, message.role == .user {
                 VStack(alignment: .trailing, spacing: 3) {
-                    QuoteLine(quote: quote) { scroller?.reveal(quote.messageID, reduceMotion: reduceMotion) }
+                    QuoteLine(quote: quote) { scroller?.reveal(quote.messageID) }
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(.trailing, 6)
                     content(message)
@@ -91,7 +92,7 @@ struct ConversationRow: View, Equatable {
         } else if let handoff = message.handoff {
             HandoffCard(message: message, handoff: handoff, isLive: isStreaming && handoff.reply == nil && !handoff.failed, askerID: agentID)
         } else if let authorID = message.author {
-            TeammateMessage(message: message, author: model.agent(authorID))
+            TeammateMessage(message: message, author: model.agent(authorID), recipientID: agentID)
         } else if let live = model.liveText(for: message.id) {
             // Words still streaming: this bubble watches them, the chat around it does not.
             LiveReplyBubble(
@@ -100,7 +101,7 @@ struct ConversationRow: View, Equatable {
             )
             .environment(\.replyToMessage, reply)
         } else {
-            MessageBubble(message: message, isStreaming: writing, teammates: model.agents, person: model.userName, isLast: isLast)
+            MessageBubble(message: message, isStreaming: writing, teammates: model.agents, person: model.userName, isLast: isLast, accentTint: tint)
                 // A reply streaming in redraws itself only, not every bubble above it.
                 .equatable()
                 .environment(\.replyToMessage, reply)

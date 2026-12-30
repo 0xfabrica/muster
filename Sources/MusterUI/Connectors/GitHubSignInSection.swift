@@ -13,7 +13,7 @@ struct GitHubSignInSection: View {
 
     /// GitHub's form, field by field.
     private static let fields: [(String, String)] = [
-        ("Application name", "Muster (anything you will recognise)"),
+        ("Application name", "Muster (anything you will recognize)"),
         ("Homepage URL", "http://127.0.0.1"),
         ("Description", "Optional"),
         ("Redirect URI", "http://127.0.0.1 (GitHub asks for one; the device code does not use it)"),
@@ -96,7 +96,7 @@ struct GitHubSignInSection: View {
                     if working {
                         Button("Cancel") { task?.cancel() }.buttonStyle(SecondaryButtonStyle())
                     } else {
-                        Button("Sign in with GitHub", action: signIn)
+                        Button("Sign In with GitHub", action: signIn)
                             .buttonStyle(PrimaryButtonStyle())
                             .disabled(clientID.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
@@ -106,7 +106,7 @@ struct GitHubSignInSection: View {
             .animation(Theme.settle, value: code)
             .onDisappear { task?.cancel() }
         } header: {
-            Text("Sign in")
+            Text("Sign In")
         } footer: {
             Text("Your own app: Muster ships no GitHub client. The token goes to the Keychain; you can still paste a token below instead.")
                 .formFooter()
@@ -155,7 +155,7 @@ private struct CopyableCode: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(Theme.hover.shown(when: hovering), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())

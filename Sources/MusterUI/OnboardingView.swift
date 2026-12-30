@@ -34,7 +34,7 @@ public struct OnboardingView: View {
     @State private var instructions: String = ""
     @State private var look: Look = .bloom
     @State private var eyeStyle: EyeStyle = .classic
-    @State private var avatarFinish: AvatarFinish = .plush
+    @State private var avatarFinish: AvatarFinish = .flat
     @State private var tint: Tint = .sage
     @State private var showingAvatarCustomizer = false
     @State private var heroPulse = 0
@@ -108,16 +108,10 @@ public struct OnboardingView: View {
 
     public var body: some View {
         ZStack {
-            // Subtle ambient canvas wash tied to the active teammate's color (rendered once by Metal).
+            // Black and white all around, so the only color is the teammate being made.
             Theme.canvas.ignoresSafeArea()
-            RadialGradient(
-                colors: [Theme.tint(tint).opacity(0.09), Color.clear],
-                center: UnitPoint(x: 0.36, y: 0.45),
-                startRadius: 40,
-                endRadius: 680
-            )
-            .ignoresSafeArea()
-            .animation(reduceMotion ? nil : Theme.settle, value: tint)
+            DotField(light: backdrop, ink: Theme.text.opacity(0.5))
+                .ignoresSafeArea()
 
             VStack(spacing: 0) {
                 OnboardingTopBar(
@@ -152,16 +146,18 @@ public struct OnboardingView: View {
 
                     VStack(spacing: 0) {
                         // Content sits cleanly centered vertically inside the right pane.
-                        VStack(alignment: .leading, spacing: 0) {
-                            Spacer(minLength: 0)
-                            stepContent
-                                .id(step)
-                                .transition(stepTransition)
-                            Spacer(minLength: 0)
+                        // Taller than the pane, it scrolls: it never pushes the buttons to the edge.
+                        GeometryReader { pane in
+                            ScrollView {
+                                stepContent
+                                    .id(step)
+                                    .transition(stepTransition)
+                                    .padding(.horizontal, 28)
+                                    .padding(.vertical, 24)
+                                    .frame(maxWidth: .infinity, minHeight: pane.size.height, alignment: .leading)
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
                         }
-                        .padding(.horizontal, 28)
-                        .padding(.vertical, 20)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                         Rectangle()
                             .fill(Theme.hairline)
@@ -179,7 +175,8 @@ public struct OnboardingView: View {
                     .background(Theme.canvas.opacity(0.7))
                 }
                 .frame(maxWidth: 1020)
-                .frame(height: 620)
+                .frame(maxHeight: Theme.Onboarding.cardHeight)
+                .layoutPriority(1)
                 .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .overlay(
@@ -198,6 +195,15 @@ public struct OnboardingView: View {
         .animation(reduceMotion ? .easeOut(duration: 0.14) : Theme.settle, value: step)
         .onAppear(perform: seedFromFirstAgent)
         .task { detectLocalBrains() }
+    }
+
+    /// The light crosses the window as the steps go by.
+    private var backdrop: DotLight {
+        switch step {
+        case .teammate: DotLight(x: 1, y: 0, reach: 1.25, strength: 0.75)
+        case .brain: DotLight(x: 1, y: 1, reach: 1.25, strength: 0.75)
+        case .connector: DotLight(x: 0, y: 1, reach: 0.95, strength: 0.75)
+        }
     }
 
     private var stepTransition: AnyTransition {
@@ -259,12 +265,12 @@ public struct OnboardingView: View {
                                 )
                                 .padding(4)
                                 .background(
-                                    chosen ? Theme.selected : Color.clear,
+                                    Theme.selected.shown(when: chosen),
                                     in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .strokeBorder(chosen ? Theme.tint(tint).opacity(0.65) : .clear, lineWidth: 1.2)
+                                        .strokeBorder(Theme.tint(tint).opacity(0.65).shown(when: chosen), lineWidth: 1.2)
                                 )
                             }
                             .buttonStyle(PressableStyle())
@@ -303,10 +309,10 @@ public struct OnboardingView: View {
                                     gaze: .zero
                                 )
                                 .padding(3)
-                                .background(chosen ? Theme.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .background(Theme.selected.shown(when: chosen), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(chosen ? Theme.tint(tint).opacity(0.6) : .clear, lineWidth: 1)
+                                        .strokeBorder(Theme.tint(tint).opacity(0.6).shown(when: chosen), lineWidth: 1)
                                 )
                             }
                             .buttonStyle(PressableStyle())
@@ -386,25 +392,25 @@ public struct OnboardingView: View {
                     Spacer()
                     let tintColumns = Array(repeating: GridItem(.fixed(24), spacing: 9), count: 6)
                     LazyVGrid(columns: tintColumns, spacing: 6) {
-                        ForEach(Tint.allCases, id: \.self) { swatch in
+                        ForEach(Tint.paletteOrder, id: \.self) { swatch in
                             let chosen = tint == swatch
                             Button {
                                 tint = swatch
                                 triggerHeroPulse()
                             } label: {
                                 Circle()
-                                    .fill(Theme.tint(swatch))
+                                    .fill(Theme.avatarColor(swatch, finish: avatarFinish))
                                     .frame(width: 17, height: 17)
                                     .padding(3)
                                     .overlay(
                                         Circle()
-                                            .strokeBorder(chosen ? Theme.text.opacity(0.6) : .clear, lineWidth: 1.5)
+                                            .strokeBorder(Theme.text.opacity(0.6).shown(when: chosen), lineWidth: 1.5)
                                     )
                             }
                             .buttonStyle(PressableStyle())
                             .clickable()
-                            .help(swatch.rawValue.capitalized)
-                            .accessibilityLabel(swatch.rawValue.capitalized)
+                            .help(swatch.displayName)
+                            .accessibilityLabel(swatch.displayName)
                         }
                     }
                     .fixedSize()
@@ -477,7 +483,7 @@ public struct OnboardingView: View {
                     .font(Theme.onboardingTitle)
                     .tracking(-0.4)
                     .foregroundStyle(Theme.text)
-                Text("Use your ChatGPT or Claude Code plan, local CLIs, or paste an API key. Switch anytime.")
+                Text("Use your ChatGPT, Claude Code or Gemini plan, local CLIs, or paste an API key. Switch anytime.")
                     .font(Theme.rowDetail)
                     .foregroundStyle(Theme.secondary)
             }
@@ -507,7 +513,7 @@ public struct OnboardingView: View {
                                 .font(Theme.body)
                                 .foregroundStyle(Theme.text)
                             if let keysURL = selected.keysURL {
-                                Button("Get key") { NSWorkspace.shared.open(keysURL) }
+                                Button("Get Key") { NSWorkspace.shared.open(keysURL) }
                                     .buttonStyle(.textLink)
                             }
                         }
@@ -745,6 +751,7 @@ private extension OnboardingView {
         case .claudeCode: return "Claude plan · native project tools"
         case .codex: return "Local Codex CLI · same ChatGPT plan, Codex’s own tools"
         case .openCode: return "Free active coding models · zero key needed"
+        case .gemini: return "Google AI plan · Antigravity CLI on this Mac"
         case nil: return ModelName.display(config.defaultModel)
         }
     }
@@ -853,7 +860,12 @@ private struct OnboardingTopBar: View {
         .overlay(alignment: .trailing) {
             Button(dismissLabel, action: onDismiss)
                 .buttonStyle(.textLink)
-                .padding(.trailing, 24)
+                // Its own ground, as the steps have: the dots run right behind it.
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background(Theme.raised, in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 1))
+                .padding(.trailing, 20)
         }
         .frame(height: 54)
         .background(WindowDragArea())
@@ -940,7 +952,7 @@ private struct OnboardingFooterBar: View {
             }
         }
         .padding(.horizontal, 28)
-        .frame(height: 58)
+        .frame(height: Theme.Onboarding.footer)
     }
 }
 
@@ -1063,7 +1075,7 @@ private struct OnboardingBrainRow: View {
             .clickable()
 
             if showsSignIn {
-                Button(signingIn ? "Signing in…" : "Sign in", action: onSignIn)
+                Button(signingIn ? "Signing in…" : "Sign In", action: onSignIn)
                     .buttonStyle(SecondaryButtonStyle())
                     .disabled(signingIn)
             } else {
@@ -1074,7 +1086,7 @@ private struct OnboardingBrainRow: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 5.5)
-        .background(chosen ? Theme.selected.opacity(0.45) : (hovering ? Theme.hover.opacity(0.6) : Color.clear))
+        .background((chosen ? Theme.selected.opacity(0.45) : Theme.hover.opacity(0.6)).shown(when: chosen || hovering))
         .onHover { hovering = $0 }
         .animation(Theme.quick, value: hovering)
     }

@@ -354,7 +354,7 @@ private struct PlansAndBalances: View {
             ? [LocalBrain.claudeCode, .codex].filter { $0.isEnabledInBuild && LocalBrainLocator().executable(for: $0) != nil }
             : installedLocalBrains
         let waiting = detected.filter { model.planUsage[$0.providerID] == nil }
-        SettingsLabeledGroup("Plans and balances", detail: "Plans as their last answer reported them; balances as each provider reports them.") {
+        SettingsLabeledGroup("Plans and balances", detail: "As each provider last reported them.", trailing: 110) {
             VStack(spacing: 0) {
                 ForEach(Array(plans.enumerated()), id: \.element.id) { index, provider in
                     if index > 0 { SettingsHairline() }
@@ -418,7 +418,7 @@ private struct PlansAndBalances: View {
                     checking = false
                 }
             } label: {
-                if checking { ProgressView().controlSize(.mini) } else { Text("Check again") }
+                if checking { ProgressView().controlSize(.mini) } else { Text("Check Again") }
             }
             .buttonStyle(.pill)
             .disabled(checking)

@@ -395,11 +395,13 @@ public enum ConnectorTools {
     }
 
     /// The same rules, plus the server's own warning that the tool destroys something: a
-    /// destructive tool asks even when the connector is trusted for reads.
+    /// destructive tool asks even when the connector is trusted for reads, and in full access,
+    /// where every other call runs without asking (ADR 0006).
     public static func needsApproval(
-        isReadOnly: Bool, isDestructive: Bool, allowsReadOnly: Bool
+        isReadOnly: Bool, isDestructive: Bool, allowsReadOnly: Bool, fullAccess: Bool = false
     ) -> Bool {
         if isDestructive { return true }
+        if fullAccess { return false }
         return needsApproval(isReadOnly: isReadOnly, allowsReadOnly: allowsReadOnly)
     }
 
@@ -611,7 +613,7 @@ public enum ConnectorCatalog {
         ConnectorTemplate(
             id: "canva",
             name: "Canva",
-            summary: "Find, create and export designs.",
+            summary: "Find, create and export designs, decks, social kits and canvases.",
             category: .design,
             symbol: "paintpalette",
             transport: .http(url: URL(string: "https://mcp.canva.com/mcp")!),
@@ -627,6 +629,26 @@ public enum ConnectorCatalog {
             symbol: "wand.and.stars",
             transport: .http(url: URL(string: "https://mcp.higgsfield.ai/mcp")!),
             note: "Connect opens Higgsfield's own sign-in page in your browser; no keys to copy. Generations use your Higgsfield credits.",
+            signIn: true
+        ),
+        ConnectorTemplate(
+            id: "picsart",
+            name: "Picsart",
+            summary: "Generate and edit images, videos and audio across Veo, Kling, Seedance and Flux.",
+            category: .design,
+            symbol: "film.stack",
+            transport: .http(url: URL(string: "https://api.picsart.com/gen-ai/mcp")!),
+            note: "Connect opens Picsart's own sign-in page in your browser; no keys to copy. Generations use your Picsart credits.",
+            signIn: true
+        ),
+        ConnectorTemplate(
+            id: "fal",
+            name: "fal.ai",
+            summary: "Run image, video and audio generation models on fal.ai (Kling, Veo, Wan, Flux).",
+            category: .design,
+            symbol: "sparkles.tv",
+            transport: .http(url: URL(string: "https://mcp.fal.ai/mcp")!),
+            note: "Connect opens fal.ai's own sign-in page in your browser; no keys to copy. Runs bill to your fal.ai balance.",
             signIn: true
         ),
         ConnectorTemplate(
@@ -732,11 +754,11 @@ public enum ConnectorCatalog {
             symbol: "safari",
             // Your own Chrome (kept up to date, unlike a bundled build), its sandbox on, and a
             // profile in memory: pages never see your logins. Not a fence by itself: every
-            // action still asks.
+            // action asks, unless the teammate is in full access.
             transport: .stdio(command: "npx", arguments: [
                 "-y", "@playwright/mcp@0.0.83", "--browser", "chrome", "--sandbox", "--isolated",
             ]),
-            note: "Uses your Chrome with its sandbox on and a fresh profile, so it never sees your logins. Every browser action asks you first.",
+            note: "Uses your Chrome with its sandbox on and a fresh profile, so it never sees your logins. Every browser action asks you first, unless the teammate has full access.",
             brand: "playwright"
         ),
         ConnectorTemplate(

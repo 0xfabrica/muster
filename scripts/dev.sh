@@ -10,7 +10,8 @@ relaunch() {
   if CONFIG=debug ./scripts/bundle.sh >"${TMPDIR:-/tmp}/muster-dev.log" 2>&1; then
     osascript -e 'tell application id "app.muster.Muster" to quit' >/dev/null 2>&1
     for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x Muster >/dev/null || break; sleep 0.3; done
-    open build/Muster.app
+    # Right after a quit, macOS can refuse to open the app again (error -600).
+    for _ in 1 2 3 4 5; do open build/Muster.app 2>/dev/null && break; sleep 1; done
     echo "$(date +%H:%M:%S) reopened"
   else
     echo "$(date +%H:%M:%S) build failed:"

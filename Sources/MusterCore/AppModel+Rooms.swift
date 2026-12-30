@@ -54,18 +54,23 @@ extension AppModel {
         save()
     }
 
-    /// Creates a ready-to-use multi-model Code Review Room with three complementary teammates
-    /// (Architect, Reviewer, Security & Perf), spread across available configured brains when
-    /// multiple providers are ready, and selects the new room.
-    @discardableResult
-    public func createCodeReviewCrew(project: URL? = nil) -> Room {
+    /// Providers ready to run Muster's harness immediately, used to distribute multi-model crews.
+    private func readyBrainPool() -> [ProviderConfig] {
         let ready = rest.providers.filter { config in
             if config.id == ChatGPTPlan.providerID { return isChatGPTSignedIn }
             if LocalBrain(providerID: config.id) != nil { return false }
             return !config.requiresKey || !apiKey(for: config.id).isEmpty
         }
         let fallback = rest.agents.first.flatMap { provider($0.providerID) } ?? rest.providers[0]
-        let pool = ready.isEmpty ? [fallback] : ready
+        return ready.isEmpty ? [fallback] : ready
+    }
+
+    /// Creates a ready-to-use multi-model Code Review Room with three complementary teammates
+    /// (Architect, Reviewer, Security & Perf), spread across available configured brains when
+    /// multiple providers are ready, and selects the new room.
+    @discardableResult
+    public func createCodeReviewCrew(project: URL? = nil) -> Room {
+        let pool = readyBrainPool()
 
         let specs: [(name: String, role: String, instructions: String, tint: Tint, look: Look)] = [
             (
@@ -112,8 +117,56 @@ extension AppModel {
         return addRoom(name: roomName, memberIDs: memberIDs, project: projectPath)
     }
 
+    /// Creates a multi-teammate crew and shared Room from a `CrewTemplate`, spreading teammates
+    /// across ready configured brains, wiring available connectors, and attaching starter skills.
+    @discardableResult
+    public func addCrew(from template: CrewTemplate, project: URL? = nil) -> Room {
+        if template.id == "code-review" {
+            return createCodeReviewCrew(project: project)
+        }
+        return addCustomCrew(name: template.roomName, templateIDs: template.teammateIDs, project: project)
+    }
+
+    /// Creates a custom crew of teammates from any combination of `TeammateCatalog` IDs and opens
+    /// a shared Room containing all of them.
+    @discardableResult
+    public func addCustomCrew(name: String, templateIDs: [String], project: URL? = nil) -> Room {
+        let pool = readyBrainPool()
+        let projectPath = project?.resolvingSymlinksInPath().standardizedFileURL.path
+
+        var memberIDs: [UUID] = []
+        var seen = Set<String>()
+        for (index, id) in templateIDs.enumerated() where seen.insert(id).inserted {
+            guard let teammate = TeammateCatalog.template(id: id) else { continue }
+            let chosen = pool[index % pool.count]
+            let connectors = teammate.connectors.compactMap { connectorID in
+                rest.connectors.first { $0.templateID == connectorID }.map { AgentConnector(connectorID: $0.id) }
+            }
+            let skills = ensureStarterSkills(teammate.skills)
+            let agent = Agent(
+                name: teammate.name,
+                role: teammate.role,
+                instructions: teammate.instructions,
+                providerID: chosen.id,
+                model: chosen.defaultModel,
+                tint: teammate.tint,
+                look: teammate.look,
+                connectors: connectors,
+                skills: skills,
+                project: projectPath
+            )
+            state.agents.append(agent)
+            memberIDs.append(agent.id)
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let roomName = trimmed.isEmpty ? "Custom Crew" : trimmed
+        return addRoom(name: roomName, memberIDs: memberIDs, project: projectPath)
+    }
+
     public func deleteRoom(_ id: UUID) {
         stopRoom(id)
+        drafts[id] = nil
+        composerSelections[.room(id)] = nil
         state.rooms.removeAll { $0.id == id }
         state.memories.removeAll { $0.roomID == id }
         unfile(id)
@@ -123,6 +176,7 @@ extension AppModel {
 
     public func clearRoom(_ id: UUID) {
         stopRoom(id)
+        self[composer: .room(id)].replyID = nil
         updateRoom(id) { $0.messages.removeAll() }
         save()
     }
@@ -178,7 +232,6 @@ extension AppModel {
         let prRef = GitHubPR.firstReference(in: text)
         let routing = roomAddressedIDs(for: message, in: room, priorMessages: priorMessages)
         let queue = routing.ids
-        let parallel = routing.parallel
 
         busyRoomIDs.insert(roomID)
         let messageID = message.id
@@ -201,7 +254,7 @@ extension AppModel {
                 }
             }
             if !Task.isCancelled {
-                await self.runRoom(roomID, queue: queue, parallelFirstRound: parallel)
+                await self.runRoom(roomID, queue: queue)
             }
             self.finishRoom(roomID)
         }
@@ -239,7 +292,7 @@ extension AppModel {
         guard !queue.isEmpty else { return }
         busyRoomIDs.insert(roomID)
         roomRuns[roomID] = Task { [weak self] in
-            await self?.runRoom(roomID, queue: queue, parallelFirstRound: queue.count > 1)
+            await self?.runRoom(roomID, queue: queue)
             self?.finishRoom(roomID)
         }
     }
@@ -308,70 +361,74 @@ extension AppModel {
         save()
     }
 
-    func runRoom(_ roomID: UUID, queue initial: [UUID], parallelFirstRound: Bool = false) async {
-        var queue = initial
+    /// The turns one message sets off. Everyone who is due speaks at once, on the same view of the
+    /// room, as people in a room do; whoever they name makes up the next round (ADR 0005). `caller`
+    /// is the teammate whose post named the first ones, if it was not the person.
+    func runRoom(_ roomID: UUID, queue initial: [UUID], caller: UUID? = nil) async {
+        var due = initial
+        var callers: [UUID: [UUID]] = [:]
+        if let caller { for id in initial { callers[id] = [caller] } }
         var turns = 0
         var spoken: [UUID: Int] = [:]
 
-        // When the person addresses the whole room ("entre todos" / "everyone"), run the first
-        // round concurrently on the same snapshot so models give independent critiques 3x faster,
-        // then follow up sequentially on any @mention handoffs (ADR 0005).
-        if parallelFirstRound, let snapshot = room(roomID), !Task.isCancelled {
-            let firstWave = Array(queue.prefix(Self.maxRoomTurns)).filter { snapshot.memberIDs.contains($0) }
-            queue.removeAll()
-            var prepared: [(agentID: UUID, lineID: UUID)] = []
-            for speakerID in firstWave {
-                let line = ChatMessage(role: .assistant, content: "", author: speakerID)
-                updateRoom(roomID) { $0.messages.append(line) }
-                roomActiveLines[roomID, default: []].insert(line.id)
-                prepared.append((speakerID, line.id))
+        while !Task.isCancelled {
+            // Named by a post that came while the room was talking: they join this round.
+            for invite in roomInvites.removeValue(forKey: roomID) ?? [] {
+                if !due.contains(invite.guest) { due.append(invite.guest) }
+                callers[invite.guest, default: []].append(invite.caller)
             }
-            if let firstSpeaker = prepared.first?.agentID {
-                roomSpeakers[roomID] = firstSpeaker
-            }
-            let tasks = prepared.map { entry in
-                (entry.agentID, entry.lineID, Task { @MainActor in
-                    await self.speak(entry.agentID, in: roomID, existingLineID: entry.lineID, snapshot: snapshot)
-                })
-            }
-            var answers: [(UUID, String)] = []
-            await withTaskCancellationHandler {
-                for (agentID, _, task) in tasks {
-                    answers.append((agentID, await task.value))
-                }
-            } onCancel: {
-                for (_, _, task) in tasks { task.cancel() }
-            }
+            guard turns < Self.maxRoomTurns, let room = room(roomID) else { return }
+            let round = Array(due.filter {
+                room.memberIDs.contains($0) && spoken[$0, default: 0] < Self.maxTurnsPerTeammate
+            }.prefix(Self.maxRoomTurns - turns))
+            guard !round.isEmpty else { return }
+            let called = callers
+            due = []
+            callers = [:]
+            roomSpeakers[roomID] = round.first
+
+            let answers = await speakTogether(round, in: room, calledBy: called)
             for (speakerID, said) in answers {
                 turns += 1
                 spoken[speakerID, default: 0] += 1
-                let members = snapshot.memberIDs.filter { $0 != speakerID }.compactMap { agent($0) }
-                for next in Self.mentions(in: said, among: members) where !queue.contains(next) {
-                    queue.append(next)
+                let others = room.memberIDs.filter { $0 != speakerID }.compactMap { agent($0) }
+                for next in Self.mentions(in: said, among: others) {
+                    if !due.contains(next) { due.append(next) }
+                    callers[next, default: []].append(speakerID)
                 }
-            }
-        }
-
-        while !queue.isEmpty, turns < Self.maxRoomTurns, !Task.isCancelled {
-            let speakerID = queue.removeFirst()
-            guard let room = room(roomID), room.memberIDs.contains(speakerID),
-                  spoken[speakerID, default: 0] < Self.maxTurnsPerTeammate
-            else { continue }
-
-            roomSpeakers[roomID] = speakerID
-            let said = await speak(speakerID, in: roomID)
-            turns += 1
-            spoken[speakerID, default: 0] += 1
-
-            let members = room.memberIDs.filter { $0 != speakerID }.compactMap { agent($0) }
-            for next in Self.mentions(in: said, among: members) where !queue.contains(next) {
-                queue.append(next)
             }
         }
     }
 
+    /// One round: each line is on screen, with its typing dots, before anyone's first word.
+    private func speakTogether(_ round: [UUID], in room: Room, calledBy callers: [UUID: [UUID]]) async -> [(UUID, String)] {
+        if round.count == 1, let only = round.first {
+            return [(only, await speak(only, in: room.id, calledBy: callers[only] ?? []))]
+        }
+        let entries = round.map { speakerID in
+            let line = ChatMessage(role: .assistant, content: "", author: speakerID)
+            updateRoom(room.id) { $0.messages.append(line) }
+            roomActiveLines[room.id, default: []].insert(line.id)
+            roomWriters[room.id, default: []].append(speakerID)
+            return (agentID: speakerID, lineID: line.id)
+        }
+        let tasks = entries.map { entry in
+            (entry.agentID, Task { @MainActor in
+                await self.speak(entry.agentID, in: room.id, existingLineID: entry.lineID, snapshot: room,
+                                 calledBy: callers[entry.agentID] ?? [])
+            })
+        }
+        var answers: [(UUID, String)] = []
+        await withTaskCancellationHandler {
+            for (agentID, task) in tasks { answers.append((agentID, await task.value)) }
+        } onCancel: {
+            for (_, task) in tasks { task.cancel() }
+        }
+        return answers
+    }
+
     /// One teammate takes the floor: streams its message into the room and returns it.
-    func speak(_ agentID: UUID, in roomID: UUID, existingLineID: UUID? = nil, snapshot: Room? = nil) async -> String {
+    func speak(_ agentID: UUID, in roomID: UUID, existingLineID: UUID? = nil, snapshot: Room? = nil, calledBy callers: [UUID] = []) async -> String {
         guard let agent = agent(agentID), let room = snapshot ?? room(roomID) else { return "" }
         let lineID: UUID
         if let existingLineID {
@@ -382,8 +439,10 @@ extension AppModel {
             updateRoom(roomID) { $0.messages.append(line) }
         }
         roomActiveLines[roomID, default: []].insert(lineID)
+        if roomWriters[roomID]?.contains(agentID) != true { roomWriters[roomID, default: []].append(agentID) }
         defer {
             roomActiveLines[roomID]?.remove(lineID)
+            roomWriters[roomID]?.removeAll { $0 == agentID }
             roomLineActivity[lineID] = nil
         }
         // The line is on screen with its typing dots while a Keychain dialog, if any, is answered.
@@ -429,7 +488,7 @@ extension AppModel {
                 return ""
             }
         }
-        var turns = roomTurns(for: agent, in: room)
+        var turns = roomTurns(for: agent, in: room, calledBy: callers)
         var pending = ""
         func flushPending() {
             guard !pending.isEmpty else { return }
@@ -441,6 +500,9 @@ extension AppModel {
         var spoken: String?
         var reactions: [String] = []
         var roomMemoryCalls: [ToolCall] = []
+        // Gemini plan stops at each call and speaks after its result, where an API brain says its
+        // words and its calls in one message. Without an answer to the call its words are lost.
+        let waitsForEachCall = LocalBrain(providerID: config.id)?.takesMusterTools == true
         let roomProject = room.projectURL
         let codeTools: [ToolSpec] = (offersTools(to: agent) && roomProject != nil)
             ? Self.codeReadTools() + (roomProject.map(Git.isRepository) == true ? [Self.gitTool] : [])
@@ -453,6 +515,9 @@ extension AppModel {
             roomLineActivity[lineID] = nil
         }
         let roomWindow = contextWindow(roomModel)
+        // A brain that only saved something or took work on has not answered yet: it hears its calls
+        // went through and is asked, once, for the words.
+        var askedForWords = false
         var roomMicrocompacted = false
         var roomCompacted = false
         do {
@@ -473,6 +538,7 @@ extension AppModel {
                 }
                 var stepText = ""
                 var codeCalls: [ToolCall] = []
+                var notedCalls: [ToolCall] = []
                 // A room redraws its whole thread for each piece, and several teammates may be
                 // writing at once: fewer, bigger pieces than a private chat's.
                 for try await event in Coalesced.stream(client.stream(
@@ -485,10 +551,14 @@ extension AppModel {
                         roomLineActivity[lineID] = label
                     }
                     if case let .toolCall(call) = event, !roomTools.isEmpty {
+                        if !Self.roomCodeToolNames.contains(call.name) { notedCalls.append(call) }
                         if Self.roomCodeToolNames.contains(call.name), roomProject != nil {
                             codeCalls.append(call)
                         } else if call.name == "remember" || call.name == "forget" {
-                            roomMemoryCalls.append(call)
+                            // Asked again for its words, a brain may repeat the call with them.
+                            if !roomMemoryCalls.contains(where: { $0.name == call.name && $0.arguments == call.arguments }) {
+                                roomMemoryCalls.append(call)
+                            }
                         } else if call.name == "voice_note" {
                             struct Arguments: Decodable { let text: String }
                             if let text = (try? JSONDecoder().decode(Arguments.self, from: Data(call.arguments.utf8)))?.text
@@ -505,7 +575,7 @@ extension AppModel {
                             struct Arguments: Decodable { let task: String }
                             if let task = (try? JSONDecoder().decode(Arguments.self, from: Data(call.arguments.utf8)))?.task
                                 .trimmingCharacters(in: .whitespacesAndNewlines), !task.isEmpty {
-                                work.append(task)
+                                if !work.contains(task) { work.append(task) }
                             }
                         }
                     }
@@ -529,9 +599,33 @@ extension AppModel {
                 }
                 thinking[lineID] = nil
                 flushPending()
-                guard !Task.isCancelled, !codeCalls.isEmpty, let roomProject, toolRound < Self.maxRoomToolRounds else {
-                    break
+                guard !Task.isCancelled, toolRound < Self.maxRoomToolRounds else { break }
+                let silent = self.room(roomID)?.messages.first { $0.id == lineID }?.content
+                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? false
+                let owesWords = silent && !askedForWords
+                    && notedCalls.contains { ["remember", "forget", Self.workOnItTool.name].contains($0.name) }
+                    && !notedCalls.contains { $0.name == "voice_note" }
+                if codeCalls.isEmpty, !notedCalls.isEmpty, waitsForEachCall || owesWords {
+                    toolRound += 1
+                    askedForWords = true
+                    turns.append(ChatTurn(role: .assistant, content: stepText.isEmpty ? nil : stepText, toolCalls: notedCalls))
+                    turns += notedCalls.map { .toolResult(for: $0, Self.roomCallNote($0.name)) }
+                    continue
                 }
+                // Thought and wrote nothing at all, as reasoning models sometimes do: asked once more
+                // before the person sees an error.
+                if codeCalls.isEmpty, notedCalls.isEmpty, silent, !askedForWords, reactions.isEmpty, spoken == nil {
+                    toolRound += 1
+                    askedForWords = true
+                    let ask = "[Muster harness] You finished without writing anything, so nobody saw a reply. Write it now, in a sentence or two."
+                    if turns.last?.role == .user {
+                        turns[turns.count - 1].content = (turns[turns.count - 1].content ?? "") + "\n\n" + ask
+                    } else {
+                        turns.append(ChatTurn(role: .user, content: ask))
+                    }
+                    continue
+                }
+                guard !codeCalls.isEmpty, let roomProject else { break }
                 toolRound += 1
                 turns.append(ChatTurn(role: .assistant, content: stepText.isEmpty ? nil : stepText, toolCalls: codeCalls))
                 let label = Self.roomInspectionLabel(for: codeCalls)
@@ -602,10 +696,10 @@ extension AppModel {
         }
         let said = self.room(roomID)?.messages.first { $0.id == lineID }
         // Never vanish silently if a model completed its turn with no words, no reaction, no
-        // voice note, no handoff work, and no memory writes: surface a clear error instead.
+        // voice note and no work taken on: surface a clear error instead. A memory is no answer.
         if let said, !said.isError,
            said.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           reactions.isEmpty, roomMemoryCalls.isEmpty, spoken == nil, work.isEmpty {
+           reactions.isEmpty, spoken == nil, work.isEmpty {
             diagnostics.record(.provider, "\(agent.name) (\(ModelName.display(roomModel))) returned an empty reply in room \(room.name).", at: clock())
             updateRoomMessage(lineID, in: roomID) { message in
                 message.content = "\(agent.name) returned an empty reply. Try again or switch model."
@@ -633,6 +727,17 @@ extension AppModel {
         ])
     )
 
+
+    /// What a brain that waits for each call hears about one the room acts on after the message.
+    private static func roomCallNote(_ name: String) -> String {
+        switch name {
+        case workOnItTool.name: "Taken on. It starts in your own chat after this message; now say in a few words that you are on it."
+        case reactTool.name: "Reaction left. Add your reply if the message needs words."
+        case "voice_note": "It will be spoken with this message."
+        case "remember", "forget": "Saved. That is not an answer: now reply to the message in words."
+        default: "There is no such tool in this room."
+        }
+    }
 
     /// A card in a teammate's own chat, for a room that shows it.
     public func shownCard(_ id: UUID, of agentID: UUID) -> ChatMessage? { message(id, in: agentID) }
@@ -665,7 +770,7 @@ extension AppModel {
 
     /// The room as one teammate reads it: its own lines as `assistant`, everyone else's as `user`
     /// with the speaker's name, merged so roles alternate (some providers insist).
-    private func roomTurns(for agent: Agent, in room: Room) -> [ChatTurn] {
+    private func roomTurns(for agent: Agent, in room: Room, calledBy callers: [UUID] = []) -> [ChatTurn] {
         let members = room.memberIDs.filter { $0 != agent.id }.compactMap { self.agent($0) }
         var system: [String] = []
         if !agent.instructions.isEmpty { system.append(agent.instructions) }
@@ -683,8 +788,11 @@ extension AppModel {
         teammate just said, and do not announce whose turn it is.
         Everyone sees the whole thread. Speak only for yourself and keep it short. To hand something \
         to a teammate here, @mention them by name (for example @\(members.first?.name ?? "Name")); \
-        they speak next. Mention nobody when nothing needs them. When a decision needs \(userName), \
-        say so plainly and stop.
+        they speak next. Mention nobody when nothing needs them.
+        Take the initiative within your job: when a request has a part that is yours, say what you \
+        will do and start it, without waiting to be told twice. When a part is another teammate's \
+        job, do not answer for them: @mention them with exactly what you need. When a decision needs \
+        \(userName), say so plainly and stop.
         """)
         // The full-access local coding brain uses its own project tools; API-backed brains receive
         // Muster's fenced room tools and bridge longer work through work_on_it.
@@ -695,18 +803,40 @@ extension AppModel {
         let priorMessages = latestRequestIndex.map { Array(room.messages[..<$0]) } ?? []
         let routing = latestRequest.map { roomAddressedIDs(for: $0, in: room, priorMessages: priorMessages) }
         let addressedIDs = routing?.ids ?? room.hostID.map { [$0] } ?? []
-        let groupAddress = latestRequest.map { Self.addressesEveryone(in: $0.content) } ?? false
-            || (routing?.parallel ?? false)
+        let groupAddress = (routing?.parallel ?? false) && addressedIDs.contains(agent.id)
         let addressedNames = addressedIDs.compactMap { self.agent($0)?.name }
         let addressed = addressedNames.isEmpty ? "the room host" : addressedNames.joined(separator: ", ")
         // Keep per-turn addressing out of the system prompt so the room's prefix stays cache-warm across turns.
         // Crucially, `roomTurns` only runs for the teammate who ALREADY has the floor right now —
         // never tell the active speaker they aren't allowed to reply.
         let turnGuidance: String
-        if groupAddress {
+        let callerNames = callers.compactMap { self.agent($0)?.name }.filter { $0 != agent.name }
+        if !callerNames.isEmpty {
+            // Even when the person's message was for it too: that one it has answered already.
             turnGuidance = """
-            It is your turn to reply to \(userName)'s latest message, which is addressed to the whole room. \
-            Give your own concise perspective on that request without waiting for another teammate.
+            \(callerNames.joined(separator: " and ")) named you just now. Answer what they asked or gave \
+            you, and only that; do not go back over \(userName)'s message. If it is settled, say so in one \
+            line and name nobody.
+            """
+        } else if let waiting = routing?.waiting {
+            turnGuidance = """
+            \(userName)'s latest message only asks for an answer that never came. What waits for you is \
+            their earlier message: "\(waiting.content.prefix(600))". Read what was said just before it, \
+            which is what it is about, and answer it now, without apologising. \
+            \(addressedIDs.count > 1 ? "The others answer at the same time: speak from your own job." : "")
+            """
+        } else if latestRequest.map({ RoomAddress.isNudge($0.content) }) ?? false {
+            turnGuidance = """
+            \(userName) is checking that you are there, and everything before was answered. Say in a \
+            sentence or two where things stand and what comes next, or what you need from them.
+            """
+        } else if groupAddress {
+            turnGuidance = """
+            It is your turn to reply to \(userName)'s latest message, which is addressed to \
+            \(addressedIDs.count == room.memberIDs.count ? "the whole room" : addressed + ", not to those who already answered"). \
+            You all answer at the same time, without seeing each other's replies: speak from your own \
+            job, about what was just said here, and leave the other parts to the others. Always answer \
+            in words; if you agree and have nothing to add, say that in one line.
             """
         } else if addressedIDs.contains(agent.id) {
             turnGuidance = """
@@ -824,56 +954,97 @@ extension AppModel {
         return found.sorted { $0.position < $1.position }.map(\.id)
     }
 
-    /// Decides who gets the floor for a person's message in a room:
-    /// 1. Explicit @mentions, in order
-    /// 2. Collective address ("everyone", "entre todos") or PR link → whole room in parallel
-    /// 3. Explicit Reply → the author of the quoted message
-    /// 4. Active conversation continuity → the teammate who most recently replied in the room
-    /// 5. Fallback → the room's host (first member)
+    /// Decides who gets the floor for a person's message in a room (ADR 0005):
+    /// 1. "Everyone but …", the rest, everyone, or a PR link → those teammates, in parallel
+    /// 2. Explicit @mentions, in order; then names called without an @
+    /// 3. Words said to several people ("¿qué opináis?", "guys") → the whole room in parallel
+    /// 4. Explicit Reply → the author of the quoted message
+    /// 5. Active conversation continuity → the teammate who most recently replied in the room
+    /// 6. Fallback → the room's host (first member)
+    ///
+    /// A bare "?" or "hola?" after a message someone did not answer goes to whoever still owes it:
+    /// `waiting` is that message.
     func roomAddressedIDs(
         for message: ChatMessage,
         in room: Room,
         priorMessages: [ChatMessage]
+    ) -> (ids: [UUID], parallel: Bool, waiting: ChatMessage?) {
+        if RoomAddress.isNudge(message.content), message.replyTo == nil,
+           let asked = priorMessages.lastIndex(where: { $0.role == .user && $0.author == nil && !RoomAddress.isNudge($0.content) }) {
+            let earlier = addressees(of: priorMessages[asked], in: room, priorMessages: Array(priorMessages[..<asked]))
+            let answered = Set(priorMessages[(asked + 1)...].filter(Self.isSaid).compactMap(\.author))
+            let owing = earlier.ids.filter { !answered.contains($0) }
+            if !owing.isEmpty { return (owing, owing.count > 1, priorMessages[asked]) }
+        }
+        let now = addressees(of: message, in: room, priorMessages: priorMessages)
+        return (now.ids, now.parallel, nil)
+    }
+
+    private func addressees(
+        of message: ChatMessage, in room: Room, priorMessages: [ChatMessage]
     ) -> (ids: [UUID], parallel: Bool) {
         let members = room.memberIDs.compactMap { agent($0) }
-        let everyone = Self.addressesEveryone(in: message.content)
-        let prRef = GitHubPR.firstReference(in: message.content)
+        let everyone = members.map(\.id)
         let mentioned = Self.mentions(in: message.content, among: members)
         let answeredAuthor = message.replyTo.flatMap { quote in
             priorMessages.first { $0.id == quote.messageID }?.author
         }
-        let parallelPR = prRef != nil && mentioned.isEmpty && answeredAuthor == nil && members.count > 1
-        if everyone || parallelPR {
-            let ids = members.map(\.id)
-            return (ids, ids.count > 1)
+        let address = RoomAddress.read(message.content, among: members)
+        func together(_ ids: [UUID]) -> (ids: [UUID], parallel: Bool) { (ids, ids.count > 1) }
+
+        switch address {
+        case let .everyoneBut(left):
+            let ids = everyone.filter { !left.contains($0) }
+            if !ids.isEmpty { return together(ids) }
+        case .theRest:
+            // Naming someone and the rest is asking both: nobody named is left waiting.
+            guard mentioned.isEmpty else { return together(everyone) }
+            var spoke = Self.speakers(sinceThePersonIn: priorMessages)
+            if let answeredAuthor { spoke.insert(answeredAuthor) }
+            var ids = everyone.filter { !spoke.contains($0) }
+            // They all have: the rest is everyone but whoever spoke last.
+            if ids.isEmpty, let last = Self.lastSpeaker(in: priorMessages) { ids = everyone.filter { $0 != last } }
+            return together(ids.isEmpty ? everyone : ids)
+        case .everyone where !mentioned.isEmpty:
+            // "@CTO, what do you all…" still names one; only a plain "everyone" outweighs a name.
+            if Self.addressesEveryone(in: message.content) { return together(everyone) }
+        case .everyone:
+            return together(everyone)
+        case let .named(ids) where mentioned.isEmpty:
+            return (ids, false)
+        case .named, .unclear:
+            break
         }
-        if !mentioned.isEmpty {
-            return (mentioned, false)
-        }
-        if let author = answeredAuthor, room.memberIDs.contains(author) {
-            return ([author], false)
-        }
-        if let lastSpeaker = priorMessages.last(where: {
-            $0.role == .assistant && !$0.isError && $0.contextNote == nil && $0.author != nil
-        })?.author, room.memberIDs.contains(lastSpeaker) {
-            return ([lastSpeaker], false)
-        }
-        if let host = room.hostID {
-            return ([host], false)
-        }
-        return ([], false)
+        if !mentioned.isEmpty { return (mentioned, false) }
+        if let author = answeredAuthor, room.memberIDs.contains(author) { return ([author], false) }
+        if GitHubPR.firstReference(in: message.content) != nil, members.count > 1 { return together(everyone) }
+        if let last = Self.lastSpeaker(in: priorMessages), room.memberIDs.contains(last) { return ([last], false) }
+        return (room.hostID.map { [$0] } ?? [], false)
     }
 
-    /// A clear collective address gives every teammate in the room one turn.
+    /// A line a teammate said: not an error, a note about the context or a saved memory.
+    private static func isSaid(_ message: ChatMessage) -> Bool {
+        message.role == .assistant && message.author != nil && !message.isError
+            && message.contextNote == nil && message.activity == nil
+    }
+
+    private static func lastSpeaker(in messages: [ChatMessage]) -> UUID? {
+        messages.last(where: isSaid)?.author
+    }
+
+    /// Who has answered the person's previous message.
+    private static func speakers(sinceThePersonIn messages: [ChatMessage]) -> Set<UUID> {
+        let asked = messages.lastIndex { $0.role == .user && $0.author == nil }.map { $0 + 1 } ?? 0
+        return Set(messages[asked...].filter(isSaid).compactMap(\.author))
+    }
+
+    /// An outright call to the whole room, which a name in the same message does not narrow.
     private static func addressesEveryone(in text: String) -> Bool {
         let normalized = text.folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX")).lowercased()
-        let collectivePhrases = [
-            #"\bentre\s+(todos|todas)\b"#,
-            #"\b(todo|toda)\s+(el|la)\s+(equipo|sala)\b"#,
-            #"\b(todos|todas)\s+(juntos|juntas|vosotros|vosotras)\b"#,
-            #"\b(all\s+of\s+you|you\s+all|everyone|everybody|the\s+whole\s+team)\b"#,
-        ]
-        return collectivePhrases.contains { normalized.range(of: $0, options: .regularExpression) != nil }
+        return normalized.range(
+            of: #"\b(entre\s+tod[oa]s|tod[oa]\s+(el|la)\s+(equipo|sala)|tod[oa]s\s+(junt[oa]s|vosotr[oa]s)|all\s+of\s+you|you\s+all|everyone|everybody|the\s+whole\s+team)\b"#,
+            options: .regularExpression
+        ) != nil
     }
 
     func updateRoom(_ id: UUID, _ change: (inout Room) -> Void) {
@@ -891,6 +1062,8 @@ extension AppModel {
     func finishRoom(_ id: UUID) {
         roomRuns[id] = nil
         roomSpeakers[id] = nil
+        roomWriters[id] = nil
+        roomInvites[id] = nil
         roomActivity[id] = nil
         if let active = roomActiveLines.removeValue(forKey: id) {
             for lineID in active { roomLineActivity[lineID] = nil }
@@ -1016,10 +1189,14 @@ extension AppModel {
         save()
         // Whoever the post names takes the floor there, as if it had been said in the room.
         let named = Self.mentions(in: text, among: room.memberIDs.filter { $0 != agent.id }.compactMap { self.agent($0) })
-        if !named.isEmpty, !isBusy(room: room.id) {
+        if !named.isEmpty, isBusy(room: room.id) {
+            roomInvites[room.id, default: []] += named.map { ($0, agent.id) }
+            return "Posted in \(room.name). \(named.compactMap { self.agent($0)?.name }.joined(separator: ", ")) will answer there."
+        }
+        if !named.isEmpty {
             busyRoomIDs.insert(room.id)
             roomRuns[room.id] = Task { [weak self] in
-                await self?.runRoom(room.id, queue: named)
+                await self?.runRoom(room.id, queue: named, caller: agent.id)
                 self?.finishRoom(room.id)
             }
             return "Posted in \(room.name). \(named.compactMap { self.agent($0)?.name }.joined(separator: ", ")) will answer there."

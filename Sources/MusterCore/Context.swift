@@ -150,8 +150,8 @@ public struct ContextNote: Codable, Equatable, Sendable {
     public var line: String {
         switch kind {
         case .cleared: "Cleared \(count) old tool \(count == 1 ? "result" : "results") to make room"
-        case .compacted: "Summarised the earlier conversation to make room"
-        case .rewritten: "Compacted · \(count) earlier \(count == 1 ? "message" : "messages") summarised"
+        case .compacted: "Summarized the earlier conversation to make room"
+        case .rewritten: "Compacted · \(count) earlier \(count == 1 ? "message" : "messages") summarized"
         }
     }
 }

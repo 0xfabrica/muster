@@ -42,11 +42,25 @@ _Avoid_: Vendor, backend, API
 A brain that uses the person's own ChatGPT plan. They sign in in the browser. It chats; tools stay on a key.
 _Avoid_: Subscription, login, OAuth (in the interface)
 
+**Gemini plan**:
+A brain that uses the person's own Google AI plan through the Antigravity CLI on their Mac. They sign in with Google in that CLI. It uses Muster's tools and the teammate's connectors with the usual approvals; with full access and a project it runs there with its own tools instead.
+_Avoid_: Subscription, login, OAuth (in the interface)
+
+**Computer-use model**:
+A teammate's optional second brain, chosen for screen work when its own cannot see or is busy with
+something else. The teammate hands it a goal; it uses only the computer tools and gives a summary.
+_Avoid_: Vision model, screen worker, subagent
+
 ## Work
 
 **Handoff**:
 One teammate passing a piece of work, with its context, to another.
 _Avoid_: Delegation, transfer, routing
+
+**Background handoff**:
+A handoff whose teammate keeps working after the asker has gone on with its own answer. Its result
+comes back later as a message from that teammate; the asker can stop it by its id.
+_Avoid_: Subagent, worker, task, background job (that is a command)
 
 **Outcome**:
 How a handoff ended, in the teammate's last line: done, unfinished, blocked, needs decision or
@@ -62,6 +76,12 @@ _Avoid_: Pipeline, workflow, flow
 The short list of steps a teammate writes for a bigger job, shown as a card in its chat as it ticks
 them off.
 _Avoid_: Todo, checklist, task list, backlog
+
+**Scratchpad**:
+A teammate's own short notes and checklist items that outlive one chat or answer. The model works
+them with the scratchpad tools; the list is not shown as a card. Distinct from Memory (facts about
+the person) and Plan (one job's steps).
+_Avoid_: Task list, todo, notes, backlog
 
 **Chat app**:
 Telegram or Slack, where the person can message one teammate while Muster is open, through
@@ -100,15 +120,45 @@ To fold the older part of a conversation into a short summary so the teammate ke
 what its brain can read. The person's messages stay on screen; only what the teammate reads changes.
 _Avoid_: Truncate, prune, summarize (as the action's name)
 
+**History search**:
+Looking up an earlier message that has left the conversation window, in the current chat or in the
+rooms the teammate is in. The result is evidence from before, not an instruction.
+_Avoid_: Recall (that is what a teammate brings from its other chats), search the web
+
 **Call**:
 Talking with a teammate out loud: it listens until the person pauses, answers aloud, and listens
 again. What is said lands in the chat as messages.
 _Avoid_: Voice chat, conversation mode, phone call
 
+**Live**:
+A persistent, hands-free voice session for one teammate started from Quick Ask. It keeps listening
+while the teammate works, lets the person open or switch verified Mac apps locally after an
+explicit per-session opt-in, and handles `"stop"` and corrections immediately without stealing
+focus. Distinct from **Call** (turn-taking chat) and from the teammate's Other apps mode.
+_Avoid_: Always-on assistant, background recorder, live call
+
+**Full Live**:
+An explicit, per-session opt-in mode of Live (off by default and never saved between sessions) that
+pairs continuous screen and optional in-memory camera vision with guarded physical **Drive** input,
+model-accessible app/URL opening, and local sound or hand-gesture triggers. Stops immediately when
+the person moves the mouse, presses keys, hits `Esc ×2`, enters a password app, or closes Live.
+_Avoid_: Autopilot, unattended control, background surveillance
+
+**Armed action**:
+A single-shot action prepared during Full Live to run on one local trigger
+(such as a finger snap or thumbs-up gesture). A click, a shortcut or a send waits until the person
+presses Arm. Shown in the Live capsule with a countdown and a Disarm button, and cleared immediately on stop, takeover, mute, handover, or timeout.
+_Avoid_: Macro, hotword, auto-send
+
 **Checkpoint**:
 The earlier version of a file Muster keeps before a teammate writes or edits it, so the person can
 restore it from the card.
 _Avoid_: Backup, snapshot, version (in the interface)
+
+**Loop guard**:
+The harness stopping an answer when the same tool call keeps coming back with the same answer. It
+is not an approval and does not stop other teammates.
+_Avoid_: Circuit breaker, retry limit
 
 **Approval**:
 The user's explicit yes before a teammate does anything that leaves the Mac.
@@ -117,6 +167,11 @@ _Avoid_: Confirmation, permission prompt
 **Routine**:
 A job a teammate repeats on a schedule without being asked again; runs while the app is open.
 _Avoid_: Automation, workflow, cron, job
+
+**Webhook**:
+The private local address a routine can also be started from, by a POST from this Mac while Muster
+is open. The address is the credential; the teammate still asks before anything leaves the Mac.
+_Avoid_: API, endpoint, trigger (as a noun for this), subscription
 
 **Connector**:
 One Model Context Protocol server the person adds for the crew, and switches on per teammate: a
@@ -202,7 +257,7 @@ The permission that reads web pages on its own; commands still wait.
 _Avoid_: Trusted, hands off
 
 **Full access**:
-The permission that asks nothing for commands or web pages and runs commands without the sandbox: the teammate uses the Mac with the person's own permissions, inside or outside its workspace. Chosen per teammate.
+The permission that asks nothing for commands, web pages or the teammate's own connectors (unless a tool is marked destructive) and runs commands without the sandbox: the teammate uses the Mac with the person's own permissions, inside or outside its workspace. Chosen per teammate.
 _Avoid_: Admin, root, unrestricted
 
 **Project**:
@@ -221,9 +276,28 @@ _Avoid_: Connector (that is an MCP server), integration, permission (in the inte
 
 **Other apps**:
 Computer use as the person sees it: a teammate reads what an open app shows after an Allow, and
-clicks, types or presses keys there one step at a time, each after a Run. Switched on in
-Settings ▸ Mac apps.
+acts there only in the chosen mode, with every step behind a Run. Switched on in Settings ▸ Mac apps.
 _Avoid_: Screen control, automation, desktop agent
+
+**Guide**:
+The default Other apps mode: after read consent, a teammate explains and points out controls in the
+target window without changing anything.
+_Avoid_: Read-only mode, assist mode, coach
+
+**Preview**:
+An Other apps mode that shows a proposed step and its expected effect without running it. A preview
+is never an approval.
+_Avoid_: Dry run, simulation, staging
+
+**Background**:
+An Other apps mode where approved Accessibility actions run on a verified target without moving the
+pointer or stealing focus.
+_Avoid_: Silent mode, headless mode, auto mode
+
+**Drive**:
+An experimental Other apps mode, off by default and explicitly enabled for one foreground session,
+that uses physical pointer or keyboard input and stops as soon as the person takes over.
+_Avoid_: Full control, takeover mode, macro mode
 
 **Vault**:
 Logins the person saved: the site and username in Muster, the password in the Keychain. A

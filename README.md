@@ -24,6 +24,19 @@
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
+## New in source builds · Live & Drive
+
+Talk to a teammate while you work on your Mac. When you need quiet, mute the mic and type
+your next instruction in Live. You can remove a queued request before the teammate starts it.
+
+With Drive enabled for the session, you can pause pointer control, take over, and resume when
+you're ready. Press **Esc twice** or **⌘⇧.** for an emergency stop. Typing an instruction
+never approves a pending card.
+
+[Build from source](#build-from-source) to try Live & Drive. The 0.1.0 download predates these controls.
+
+## Muster in action
+
 https://github.com/user-attachments/assets/9961b0f9-9876-447d-a58e-c6c871666c64
 
 ![Fleet edits Retry.swift in a real project: a search, the diff, the git diff and a short report](docs/screenshots/code.png)
@@ -66,7 +79,9 @@ Google Cloud client, one account or several.
 Put teammates in a room and they pass the floor by @mention, each on its own brain, and stop when
 a decision is yours. Attach a repository or paste a GitHub Pull Request URL to run parallel
 multi-model code reviews, and jump anywhere across the crew with `⌘K`. In a one-to-one chat, a
-teammate asks another for help and gets the answer from *its* model and memory.
+teammate asks another for help and gets the answer from *its* model and memory. It can also ask in
+the background (`background: true`): the other teammate keeps working, the answer comes back later
+as a message, and `stop_handoff` cancels it.
 
 ![A room: Lead on Opus, Rentals on Grok and Fleet on GPT plan an offsite](docs/screenshots/room.png)
 
@@ -98,6 +113,12 @@ token by teammate, brain and kind of work.
   window with cache-aligned sliding windows; old tool results are pruned locally (microcompaction)
   and older messages fold into a local structured summary (`/compact`, 0 LLM tokens) while keeping
   the full thread visible on screen.
+- **Older messages stay reachable:** when the window would drop them, `search_history` and
+  `read_history` look earlier messages up (also across the rooms the teammate is in) and material
+  that still fits a small share of the window is kept whole. Six identical calls with the same
+  answer stop an answer with a plain reason instead of wasting its budget.
+- **Waiting approvals survive a quit:** a card that was waiting is still waiting after Muster
+  relaunches. Its one-time yes is for that exact call; a different call asks its own card.
 - **Undo for files:** before a teammate writes or edits a file, Muster keeps the earlier version;
   Restore and Undo sit on the card.
 - **Plans, choices & Ship PR cards:** a long job becomes a plan card ticked off as it goes;
@@ -107,12 +128,17 @@ token by teammate, brain and kind of work.
   switching windows.
 - **Memory and recall:** teammates keep private facts, **rooms keep shared room memories**, and
   **Whole crew** memories travel everywhere — all preserved intact when you clear a conversation.
-- **Routines:** "every weekday at 8, summarise the bookings", shown in Calendar if you like.
+- **Scratchpad:** each teammate has a small durable list of its own notes and checklist items
+  (`scratchpad_*` tools), kept across chats and kept in front of it when it is not empty.
+- **Routines:** "every weekday at 8, summarise the bookings", shown in Calendar if you like. A
+  saved routine can also have a private local **webhook** that runs it now from a POST.
 - **Skills:** any Agent Skills folder, or the ones already in `~/.claude/skills`.
 - **Connectors:** hosted OAuth MCP connectors (GitHub, Linear, Notion, Stripe, Supabase, Firecrawl,
   Vercel, Figma and more) plus any local or remote MCP server.
 - **On the Mac:** Calendar, Reminders and Contacts; other apps through computer use, one approved
-  step at a time; logins kept in the Keychain and typed in for you, never shown to the model.
+  step at a time; logins kept in the Keychain and typed in for you, never shown to the model. A
+  teammate can name a **computer-use model** for screen work; `enter_computer_mode(goal)` hands
+  it one goal with only the computer tools.
 - **Voice:** voice notes and calls in the Mac's voice, or OpenAI's or ElevenLabs' if you pick one.
 - **Cloud computers:** give individual teammates their own Daytona Linux or macOS cloud sandbox,
   separate from local Workspaces, with approval cards for every create, command and delete.
@@ -155,8 +181,8 @@ later and Swift 6.2 or later (the `@concurrent` helpers need it). The Command Li
 git clone https://github.com/0xfabrica/muster.git
 cd muster
 ./scripts/bundle.sh && open build/Muster.app   # build the app and open it; the first run also
-                                               # makes a local signing identity, so the Keychain
-                                               # stops asking for your password after every build
+                                               # makes a local signing identity; the Keychain asks
+                                               # for your password once per build, not once per key
 ```
 
 ### 2. Give the crew a brain
@@ -202,7 +228,8 @@ coding tools it finds installed (nothing about you is sent). While a chat with a
 card is open, it asks GitHub whether that PR was merged or closed (through your `gh` sign-in when
 `gh` is installed, otherwise the public API), at most every two minutes per card. Web pages a teammate reads can carry
 instructions, so anything Muster itself sends, posts or changes still asks first — a teammate in
-full access is the deliberate exception, because its commands run with your permissions. To report
+full access is the deliberate exception, because its commands run with your permissions
+and its connectors run without asking. To report
 a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License

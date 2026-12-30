@@ -7,15 +7,17 @@ import SwiftUI
 struct ComposerFooter: View {
     @Environment(AppModel.self) private var model
     let agent: Agent
+    @State private var compact = false
 
     var body: some View {
         HStack(spacing: 2) {
             ProjectMenu(agent: agent) { hovering in
-                FooterLabel(symbol: "folder", title: agent.projectURL?.lastPathComponent ?? "Work in a folder", hovering: hovering)
+                FooterLabel(symbol: "folder", title: agent.projectURL?.lastPathComponent ?? (compact ? "Folder" : "Work in a folder"), hovering: hovering)
+                    .frame(maxWidth: compact ? Theme.Conversation.shortFolderLimit : Theme.Conversation.folderLimit, alignment: .leading)
             }
             Spacer(minLength: 8)
             if model.provider(agent.providerID)?.takesReasoningEffort == true {
-                EffortMenu(agent: agent)
+                EffortMenu(compact: compact, agent: agent)
             }
             PermissionsMenu(agent: agent)
             if LocalBrain(providerID: agent.providerID)?.requiresFullAccess == true {
@@ -24,6 +26,7 @@ struct ComposerFooter: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 24)
+        .onGeometryChange(for: Bool.self) { $0.size.width < Theme.Conversation.shortFooter } action: { compact = $0 }
     }
 }
 
@@ -38,7 +41,7 @@ private struct FooterLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: symbol).font(Theme.Glyph.footerMenu)
-            Text(title)
+            Text(title).lineLimit(1).truncationMode(.middle)
             if let detail { Text(detail).foregroundStyle(Theme.tertiary) }
             if chevron { Image(systemName: "chevron.down").font(Theme.Glyph.menuChevron) }
         }
@@ -46,13 +49,14 @@ private struct FooterLabel: View {
         .foregroundStyle(hovering ? Theme.text : Theme.secondary)
         .padding(.horizontal, 7)
         .frame(height: 22)
-        .background(hovering ? Theme.hover : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(Theme.hover.shown(when: hovering), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .contentShape(Rectangle())
     }
 }
 
 /// How hard the teammate thinks before it answers, on brains that let the person choose.
 private struct EffortMenu: View {
+    let compact: Bool
     @Environment(AppModel.self) private var model
     let agent: Agent
     @State private var hovering = false
@@ -72,7 +76,7 @@ private struct EffortMenu: View {
                 }
             }
         } label: {
-            FooterLabel(symbol: "brain", title: "Thinking", detail: agent.reasoningEffort.title, hovering: hovering)
+            FooterLabel(symbol: "brain", title: compact ? agent.reasoningEffort.title : "Thinking", detail: compact ? nil : agent.reasoningEffort.title, hovering: hovering)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -138,7 +142,7 @@ private struct PermissionsMenu: View {
                         }
                     })) {
                         Text("Full access")
-                        Text("Runs commands too, anywhere on this Mac")
+                        Text("Runs commands and connectors too, anywhere on this Mac")
                     }
                 }
             }
@@ -151,7 +155,7 @@ private struct PermissionsMenu: View {
                 Text(locked
                      ? BrainAccessCopy.summary
                      : agent.fullAccess
-                         ? "Its commands run anywhere on this Mac. Muster's own sends, posts and connector changes still ask."
+                         ? "Its commands run anywhere on this Mac and its connectors run without asking. Muster's own sends and posts, and connector tools marked as destructive, still ask."
                          : "Commands, changes and anything that leaves your Mac ask.")
             }
         } label: {
@@ -172,7 +176,7 @@ private struct PermissionsMenu: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Its commands run with your permissions, anywhere on this Mac, with no approval and no sandbox. A page it reads can make it act. Muster's own sends, posts and connector changes still ask.")
+            Text("Its commands run with your permissions, anywhere on this Mac, with no approval and no sandbox. Its connectors read and change things without asking. A page it reads can make it act. Muster's own sends and posts, and connector tools marked as destructive, still ask.")
         }
         .onHover { hovering = $0 }
         .clickable()

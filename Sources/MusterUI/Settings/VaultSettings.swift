@@ -61,7 +61,7 @@ private struct LoginsPart: View {
                             .padding(12)
                     }
                     ForEach(model.logins) { login in
-                        LoginRow(login: login) { model.deleteLogin(login.id) }
+                        LoginRow(login: login) { Removal.login(login, from: model).ask() }
                         if login.id != model.logins.last?.id {
                             Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 52)
                         }
@@ -177,7 +177,7 @@ private struct CardsPart: View {
                             .padding(12)
                     }
                     ForEach(model.cards) { card in
-                        CardRow(card: card) { model.deleteCard(card.id) }
+                        CardRow(card: card) { Removal.card(card, from: model).ask() }
                         if card.id != model.cards.last?.id {
                             Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 52)
                         }
@@ -297,7 +297,7 @@ private struct AddressesPart: View {
                             .padding(12)
                     }
                     ForEach(model.addresses) { address in
-                        AddressRow(address: address) { model.deleteAddress(address.id) }
+                        AddressRow(address: address) { Removal.address(address, from: model).ask() }
                         if address.id != model.addresses.last?.id {
                             Rectangle().fill(Theme.hairline).frame(height: 1).padding(.leading, 52)
                         }

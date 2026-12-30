@@ -22,3 +22,17 @@ and asks for a look.
 **Typing is not for secrets.** The tool's description tells the teammate never to type a password
 or a card number. The next step on the roadmap is a card that hands the app to the person for
 those, and the vault after it.
+
+**Amendment ([ADR 0058](0058-other-apps-sessions-modes-and-native-migration.md)).** In the legacy
+chat path, `press_keys` checks key syntax and asks approval without requiring a prior `look_at_app`.
+In the new session-bound Other apps path, *every* operation — including shortcuts (`press_keys`) —
+requires a fresh observation of the verified target window, consumes that observation on approval or
+denial, and binds the approval to the exact session, target, snapshot generation, operation and
+payload digest. `Guide` and `Preview` modes allow zero mutations across all tools at dispatch. Every
+executed step still requires explicit approval.
+
+**Amendment ([ADR 0059](0059-experimental-drive-physical-input.md)).** The physical-input
+restriction is revisited exclusively for experimental **Drive** mode: disabled by default, never an
+automatic fallback from Background, gated behind per-session opt-in, exclusive desktop ownership,
+visible status, armed stop controls, per-event foreground validation and guaranteed modifier/button
+cleanup on every exit path. All approval cards and handover rules remain intact.

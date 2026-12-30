@@ -7,10 +7,12 @@ final class Pointer {
     static let space = "gazeBlock"
     var location: CGPoint?
     /// Bumped on every move, so a leave only counts if nothing came after it.
-    private var moves = 0
+    @ObservationIgnored private var moves = 0
 
     func moved(to point: CGPoint) {
         moves += 1
+        // Quantize micro-movements (< 2.5 pt) so subpixel hover events don't spam SwiftUI / CA transactions.
+        if let prev = location, hypot(point.x - prev.x, point.y - prev.y) < 2.5 { return }
         location = point
     }
 

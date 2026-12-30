@@ -99,48 +99,14 @@ public protocol SecretStore: Sendable {
     /// snapshot tool). The Keychain can put up a password dialog, so it is read off the main
     /// thread once at launch and never from a view.
     var answersAtOnce: Bool { get }
+    /// Brings what an older version stored into today's form. May wait on a password dialog, so it
+    /// is called off the main thread, after the keys are in.
+    func retireOldItems()
 }
 
 extension SecretStore {
     public var answersAtOnce: Bool { false }
-}
-
-public struct KeychainSecretStore: SecretStore {
-    let service: String
-
-    public init(service: String = "app.muster.Muster") {
-        self.service = service
-    }
-
-    private func query(_ key: String) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: key,
-        ]
-    }
-
-    public func secret(for key: String) -> String? {
-        var item = query(key)
-        item[kSecReturnData as String] = true
-        item[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: AnyObject?
-        guard SecItemCopyMatching(item as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data
-        else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    public func setSecret(_ value: String?, for key: String) throws {
-        SecItemDelete(query(key) as CFDictionary)
-        guard let value, !value.isEmpty else { return }
-        var item = query(key)
-        item[kSecValueData as String] = Data(value.utf8)
-        let status = SecItemAdd(item as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
-        }
-    }
+    public func retireOldItems() {}
 }
 
 /// Writes the state off the main thread, the latest only. A save waits a quarter of a second, so

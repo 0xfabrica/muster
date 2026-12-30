@@ -49,7 +49,7 @@ struct MusterApp: App {
                 Divider()
                 Button("Import Teammates…") {
                     appDelegate.showMainWindow()
-                    TeammateSharing.importTeammates(into: appDelegate.model)
+                    appDelegate.model.importingCrew = true
                 }
                 Button("Export Crew…") { TeammateSharing.exportCrew(from: appDelegate.model) }
             }
@@ -160,7 +160,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var window: NSWindow?
     private var island: NotchIsland?
     private var quickAsk: QuickAskPanel?
+    private var liveCapsule: LiveCapsulePanel?
+    private var desktopOverlay: DesktopOverlayPanel?
+    private var driveCursorOverlay: DriveCursorOverlayPanel?
+    private var driveScreenGlow: DriveScreenGlowPanel?
+    private var emergencyStopMonitor: DesktopEmergencyStopMonitor?
+    private var driveKillSwitchMonitor: DriveKillSwitchMonitor?
     private var quickAskObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
+    private var screenLockObserver: NSObjectProtocol?
 
     /// `swift run` starts a bare executable; this makes it a regular app with a Dock icon and focus.
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -170,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // A paired Telegram chat is listened to while Muster is open.
         model.startChatApps()
         Task { await model.startCalendarFeed() }
+        Task { await model.startRoutineWebhooks() }
         showMainWindow()
         island = NotchIsland(model: model) { [weak self] in
             self?.showMainWindow()
@@ -178,6 +187,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         quickAsk = QuickAskPanel(model: model) { [weak self] in
             self?.showMainWindow()
             NSApp.activate()
+        }
+        liveCapsule = LiveCapsulePanel(model: model) { [weak self] in
+            self?.showMainWindow()
+            NSApp.activate()
+        }
+        desktopOverlay = DesktopOverlayPanel(model: model)
+        driveCursorOverlay = DriveCursorOverlayPanel(model: model)
+        driveScreenGlow = DriveScreenGlowPanel(model: model)
+        emergencyStopMonitor = DesktopEmergencyStopMonitor(model: model)
+        driveKillSwitchMonitor = DriveKillSwitchMonitor(model: model)
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.model.handleSystemSleepOrLock(reason: "Mac went to sleep")
+            }
+        }
+        screenLockObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.model.handleSystemSleepOrLock(reason: "Screen locked")
+            }
         }
         quickAskObserver = NotificationCenter.default.addObserver(
             forName: .musterQuickAsk, object: nil, queue: .main
@@ -203,8 +235,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Local MCP servers and background jobs run as child processes; none should outlive the app.
     func applicationWillTerminate(_ notification: Notification) {
+        model.stopLive(reason: "Muster quit")
+        liveCapsule?.teardown()
+        driveKillSwitchMonitor?.teardown()
+        emergencyStopMonitor?.teardown()
+        driveScreenGlow?.teardown()
+        driveCursorOverlay?.teardown()
+        desktopOverlay?.teardown()
         quickAsk?.teardown()
         if let quickAskObserver { NotificationCenter.default.removeObserver(quickAskObserver) }
+        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
+        if let screenLockObserver { DistributedNotificationCenter.default().removeObserver(screenLockObserver) }
         model.shutdownConnectors()
         model.shutdownJobs()
         model.shutdownMCPBridge()

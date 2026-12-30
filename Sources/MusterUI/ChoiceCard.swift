@@ -22,6 +22,11 @@ struct ChoiceCard: View {
 
     private var settled: Bool { choice.isSettled }
 
+    /// Teammate's own tint so option badges feel tied to who is asking.
+    private var accent: Color {
+        model.agent(agentID).map { Theme.tint($0.tint) } ?? Theme.reference
+    }
+
     private var resolvedThumbnails: [(preview: MediaPreview, url: URL?)] {
         (choice.images ?? []).prefix(6).map { preview in
             (preview, resolveURL(preview.path))
@@ -127,11 +132,22 @@ struct ChoiceCard: View {
                 .frame(width: 20, height: 20)
                 .background(Theme.hover, in: Circle())
         case .answered, nil:
-            Image(systemName: "checkmark")
-                .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(Theme.added)
-                .frame(width: 20, height: 20)
-                .background(Theme.added.opacity(0.14), in: Circle())
+            if let picked = choice.picked, let first = picked.first, first < 26 {
+                let label = picked.count == 1
+                    ? String(UnicodeScalar(UInt8(65 + first)))
+                    : "\(picked.count)"
+                Text(label)
+                    .font(Theme.marker)
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            } else {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
         }
     }
 
@@ -219,6 +235,7 @@ struct ChoiceCard: View {
                     letter: index < 26 ? String(UnicodeScalar(UInt8(65 + index))) : "\(index + 1)",
                     text: option,
                     thumbnailURL: optionPreview,
+                    accent: accent,
                     isOn: (choice.picked.map(Set.init) ?? selection).contains(index),
                     dimmed: settled && !(choice.picked ?? []).contains(index)
                 ) { tap(index) }
@@ -272,6 +289,7 @@ struct ChoiceCard: View {
                         letter: "…",
                         text: "Other…",
                         thumbnailURL: nil,
+                        accent: accent,
                         isOn: false,
                         dimmed: false
                     ) {
@@ -295,7 +313,7 @@ struct ChoiceCard: View {
         .padding(6)
         .frame(maxWidth: Theme.cardWidth, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.askRadius, style: .continuous)
                 .strokeBorder(Theme.hairlineStrong, lineWidth: 1)
         )
         .onHover { hoveringFull = $0 }
@@ -355,7 +373,7 @@ private struct ThumbnailTile: View {
                     PictureThumbnail(url: url, side: 82)
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(hovering ? Theme.secondary.opacity(0.6) : .clear, lineWidth: 1.5)
+                                .strokeBorder(Theme.secondary.opacity(0.6).shown(when: hovering), lineWidth: 1.5)
                         )
                 } else {
                     ZStack {
@@ -493,6 +511,7 @@ private struct OptionRow: View {
     let letter: String
     let text: String
     let thumbnailURL: URL?
+    let accent: Color
     let isOn: Bool
     let dimmed: Bool
     let action: () -> Void
@@ -503,10 +522,10 @@ private struct OptionRow: View {
             HStack(spacing: 12) {
                 Text(letter)
                     .font(Theme.marker)
-                    .foregroundStyle(isOn ? .white : Theme.secondary)
+                    .foregroundStyle(isOn ? .white : hovering && !dimmed ? accent : Theme.secondary)
                     .frame(width: 22, height: 22)
                     .background(
-                        isOn ? Theme.reference : Theme.raised,
+                        isOn ? accent : hovering && !dimmed ? accent.opacity(0.14) : Theme.raised,
                         in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                     )
                 if let thumbnailURL {
@@ -521,7 +540,7 @@ private struct OptionRow: View {
             // 22 pt badge with 6 pt corners, 6 pt inside a 12 pt row: concentric with it.
             .padding(6)
             .background(
-                hovering && !dimmed ? Theme.hover : .clear,
+                Theme.hover.shown(when: hovering && !dimmed),
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .contentShape(Rectangle())

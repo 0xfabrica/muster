@@ -96,11 +96,13 @@ extension AppModel {
         ),
         ToolSpec(
             name: "draft_message",
-            description: "Write a chat message (Slack, WhatsApp, a DM) for the person to copy and send.",
+            description: "Draft a message for the person to review and copy. For X use channel X, one call per post or reply. Never sends.",
             parameters: .object([
                 "type": .string("object"),
                 "properties": .object([
-                    "channel": .object(["type": .string("string"), "description": .string("Where it goes, e.g. #launch on Slack or Ana on WhatsApp.")]),
+                    "channel": .object(["type": .string("string"), "description": .string("Destination, e.g. X or a Slack channel.")]),
+                    "reply_to_url": .object(["type": .string("string"), "description": .string("For replies on X only, the verified https://x.com/handle/status/ID URL.")]),
+                    "source_excerpt": .object(["type": .string("string"), "description": .string("Optional excerpt from that original post. Never invent it.")]),
                     "body": .object(["type": .string("string")]),
                 ]),
                 "required": .array([.string("body")]),

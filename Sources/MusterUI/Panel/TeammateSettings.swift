@@ -7,8 +7,6 @@ struct TeammateSettings: View {
     let agent: Agent
     let onMore: () -> Void
     @State private var draft: Agent
-    private let originalProviderID: UUID
-    private let originalModel: String
     @State private var showsMemory = false
     @State private var showsRoutines = false
     @State private var showsInstructions = false
@@ -19,11 +17,14 @@ struct TeammateSettings: View {
         self.agent = agent
         self.onMore = onMore
         _draft = State(initialValue: agent)
-        self.originalProviderID = agent.providerID
-        self.originalModel = agent.model
+    }
+
+    private var liveAgent: Agent {
+        model.agent(agent.id) ?? agent
     }
 
     var body: some View {
+        let live = liveAgent
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Button {
@@ -49,23 +50,16 @@ struct TeammateSettings: View {
                 .padding(.top, 4)
 
                 PanelField(title: "Name", text: $draft.name, prompt: "Name")
-                PanelField(title: "Role", text: $draft.role, prompt: "What it does, in a line")
+                PanelField(title: "Role", text: $draft.role, prompt: "Short description")
 
+                // The brain belongs to the live teammate, never to the delayed text draft.
                 PanelGroup(title: "Brain") {
-                    PanelMenuRow(symbol: "cpu", title: "Provider", value: model.provider(draft.providerID)?.name ?? "None") {
+                    PanelMenuRow(symbol: "cpu", title: "Provider", value: model.provider(live.providerID)?.name ?? "None") {
                         ForEach(model.providers) { provider in
                             Button(provider.name) {
-                                let oldValue = draft.providerID
-                                draft.providerID = provider.id
-                                draft.model = model.preferredModel(for: provider.id)
-                                if LocalBrain(providerID: provider.id)?.requiresFullAccess == true {
-                                    draft.fullAccess = true
-                                    draft.trustsWeb = true
-                                } else if LocalBrain(providerID: oldValue)?.requiresFullAccess == true {
-                                    // Leaving Claude Code drops the full access it required.
-                                    draft.fullAccess = false
-                                    draft.trustsWeb = false
-                                }
+                                guard provider.id != live.providerID else { return }
+                                model.selectBrain(for: live.id, providerID: provider.id,
+                                                  model: model.preferredModel(for: provider.id))
                             }
                         }
                     }
@@ -79,38 +73,37 @@ struct TeammateSettings: View {
                             .font(Theme.rowTitle)
                             .foregroundStyle(Theme.text)
                         Spacer(minLength: 6)
-                        ModelPickerButton(providerID: draft.providerID, selection: $draft.model)
+                        ModelPickerButton(providerID: live.providerID, selection: Binding(
+                            get: { live.model },
+                            set: { name in
+                                guard model.agent(live.id)?.providerID == live.providerID else { return }
+                                model.selectBrain(for: live.id, providerID: live.providerID, model: name)
+                            }
+                        ))
+                        .id(live.providerID)
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 38)
-                    if model.provider(draft.providerID)?.takesReasoningEffort == true, let current = model.agent(agent.id) {
+                    if model.provider(live.providerID)?.takesReasoningEffort == true {
                         PanelDivider()
                         // Written at once, like the menu under the message field, so the two agree.
-                        PanelMenuRow(symbol: "brain", title: "Reasoning", value: current.reasoningEffort.title) {
+                        PanelMenuRow(symbol: "brain", title: "Reasoning", value: live.reasoningEffort.title) {
                             ForEach(ReasoningEffort.allCases, id: \.self) { effort in
                                 Button(effort.title) {
-                                    var changed = current
+                                    var changed = live
                                     changed.reasoningEffort = effort
                                     model.updateAgent(changed)
                                 }
                             }
                         }
                     }
+                } accessory: {
+                    BrainSwitchTip(agentID: live.id)
                 }
-                if let brain = LocalBrain(providerID: draft.providerID), brain.personalUseOnly {
+                if let brain = LocalBrain(providerID: live.providerID), brain.personalUseOnly {
                     BrainAccessNote(brain: brain)
                         .padding(.horizontal, 4)
                         .padding(.top, -10)
-                }
-                let brainImpact = model.brainSwitchImpact(for: agent.id)
-                if brainImpact.isSignificant {
-                    let changed = draft.providerID != originalProviderID || draft.model != originalModel
-                    BrainSwitchNotice(
-                        impact: brainImpact,
-                        emphasized: changed,
-                        onCompact: brainImpact.canCompact && !brainImpact.isRoom ? { model.compactNow(agent.id) } : nil
-                    )
-                    .padding(.top, -10)
                 }
                 PanelGroup(title: "If it fails") {
                     PanelMenuRow(
@@ -119,7 +112,7 @@ struct TeammateSettings: View {
                     ) {
                         Button("None") { draft.backupProviderID = nil; draft.backupModel = nil }
                         Divider()
-                        ForEach(model.providers.filter { $0.id != draft.providerID }) { provider in
+                        ForEach(model.providers.filter { $0.id != agent.providerID }) { provider in
                             Button(provider.name) {
                                 draft.backupProviderID = provider.id
                                 draft.backupModel = provider.defaultModel
@@ -128,8 +121,29 @@ struct TeammateSettings: View {
                     }
                 }
 
+                PanelGroup(title: "On screen") {
+                    PanelMenuRow(
+                        symbol: "eye", title: "Model",
+                        value: draft.computerProviderID.flatMap { id in
+                            model.provider(id).map { "\($0.name) · \(ModelName.display(draft.computerModel ?? $0.defaultModel))" }
+                        } ?? "Same brain"
+                    ) {
+                        Button("Same brain") {
+                            draft.computerProviderID = nil
+                            draft.computerModel = nil
+                        }
+                        Divider()
+                        ForEach(model.computerUseProviders) { provider in
+                            Button(provider.name) {
+                                draft.computerProviderID = provider.id
+                                draft.computerModel = model.preferredModel(for: provider.id)
+                            }
+                        }
+                    }
+                }
+
                 PanelGroup(title: "Knows") {
-                    PanelLinkRow(symbol: "text.alignleft", title: "Instructions", value: draft.instructions.isEmpty ? "None yet" : "\(draft.instructions.count) characters") {
+                    PanelLinkRow(symbol: "text.alignleft", title: "Instructions", value: draft.instructions.isEmpty ? "None yet" : "\(draft.instructions.count) chars") {
                         showsInstructions = true
                     }
                     PanelDivider()
@@ -159,7 +173,7 @@ struct TeammateSettings: View {
                     }
                 }
 
-                Button("More settings…", action: onMore)
+                Button("More Settings…", action: onMore)
                     .buttonStyle(TextLinkStyle(color: Theme.secondary))
                     .frame(maxWidth: .infinity)
             }
@@ -174,6 +188,8 @@ struct TeammateSettings: View {
                 draft = latest
                 return
             }
+            draft.providerID = latest.providerID
+            draft.model = latest.model
             draft.tint = latest.tint
             draft.look = latest.look
             draft.customLook = latest.customLook
@@ -186,6 +202,19 @@ struct TeammateSettings: View {
             draft.holdsWork = latest.holdsWork
             draft.reasoningEffort = latest.reasoningEffort
             draft.googleAccountID = latest.googleAccountID
+            draft.computerProviderID = latest.computerProviderID
+            draft.computerModel = latest.computerModel
+        }
+        .task(id: live.providerID) {
+            await model.loadModels(for: live.providerID)
+            if let current = model.agent(live.id),
+               current.providerID == live.providerID,
+               current.model.isEmpty {
+                let resolved = model.preferredModel(for: current.providerID)
+                if !resolved.isEmpty {
+                    model.selectBrain(for: current.id, providerID: current.providerID, model: resolved)
+                }
+            }
         }
         // Saved a moment after the typing stops, not on every key: saving writes the whole state.
         .task(id: draft) {
@@ -213,10 +242,10 @@ struct TeammateSettings: View {
         let name = draft.name.trimmingCharacters(in: .whitespaces).isEmpty ? current.name : draft.name
         return name != current.name
             || draft.role != current.role
-            || draft.providerID != current.providerID
-            || draft.model != current.model
             || draft.backupProviderID != current.backupProviderID
             || draft.backupModel != current.backupModel
+            || draft.computerProviderID != current.computerProviderID
+            || draft.computerModel != current.computerModel
             || draft.instructions != current.instructions
     }
 
@@ -234,23 +263,13 @@ struct TeammateSettings: View {
     /// Writes only the fields edited in this panel onto the latest live teammate record.
     private func commitDraft() {
         guard draft.id == agent.id, var saved = model.agent(agent.id), hasPendingChanges else { return }
-        let oldProvider = saved.providerID
         saved.name = draft.name.trimmingCharacters(in: .whitespaces).isEmpty ? saved.name : draft.name
         saved.role = draft.role
-        saved.providerID = draft.providerID
-        saved.model = draft.model
         saved.backupProviderID = draft.backupProviderID
         saved.backupModel = draft.backupModel
+        saved.computerProviderID = draft.computerProviderID
+        saved.computerModel = draft.computerModel
         saved.instructions = draft.instructions
-        if oldProvider != draft.providerID {
-            if LocalBrain(providerID: draft.providerID)?.requiresFullAccess == true {
-                saved.fullAccess = true
-                saved.trustsWeb = true
-            } else if LocalBrain(providerID: oldProvider)?.requiresFullAccess == true {
-                saved.fullAccess = false
-                saved.trustsWeb = false
-            }
-        }
         model.updateAgent(saved)
     }
 
@@ -283,7 +302,7 @@ private struct InstructionsSheet: View {
                 .font(Theme.body)
                 .scrollContentBackground(.hidden)
                 .padding(8)
-                .background(Theme.raised.opacity(0.7), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .panelCard(radius: 10)
             HStack {
                 Spacer()
                 Button("Done") { dismiss() }

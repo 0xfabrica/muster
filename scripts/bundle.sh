@@ -10,7 +10,7 @@ case "$version" in
 esac
 # CONFIG=debug builds faster; scripts/dev.sh uses it.
 config=${CONFIG:-release}
-# Set MUSTER_PERSONAL_CLI_BRAINS=1 for a personal local build that includes Claude Code & Codex CLIs.
+# Set MUSTER_PERSONAL_CLI_BRAINS=1 for a personal local build that includes Claude Code, Codex & Gemini plan (Antigravity) CLIs.
 extra_flags=""
 if [ "${MUSTER_PERSONAL_CLI_BRAINS:-0}" = "1" ]; then
   extra_flags="-Xswiftc -DMUSTER_PERSONAL_CLI_BRAINS"
@@ -54,6 +54,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <string>Muster listens while you talk with a teammate in a call, and only then.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Muster turns what you say in a call into the message your teammate reads, on this Mac when it can.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Muster uses the camera only while you turn on Camera in a Full Live session, in memory only and never saved.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Muster reads your screen only when you allow a teammate to look or turn on Full Live screen streaming.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <!-- Ollama and other local models answer on plain http://localhost -->

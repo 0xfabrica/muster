@@ -6,16 +6,21 @@ extension AppModel {
     // MARK: Calls
 
     /// Starts talking with a teammate out loud. One call at a time; a new one ends the last.
+    /// Enforces single microphone ownership by stopping Live and Push-to-Talk first.
     public func startCall(with agentID: UUID) {
         guard agent(agentID) != nil else { return }
+        if liveSession != nil { stopLive(reason: "Switched to Call") }
+        cancelPushToTalk()
         endCall()
         call = Call(agentID: agentID)
+        microphoneOwner = .call(agentID: agentID)
         let listener = makeListener()
         callListener = listener
         callTask = Task { [weak self] in await self?.runCall(agentID, listener: listener) }
     }
 
     public func endCall() {
+        let endedAgent = call?.agentID
         callTask?.cancel()
         callTask = nil
         callListener?.stop()
@@ -23,6 +28,9 @@ extension AppModel {
         if call != nil { stopSpeaking() }
         call = nil
         callLevel = 0
+        if let endedAgent, case .call(endedAgent) = microphoneOwner {
+            microphoneOwner = .none
+        }
     }
 
     /// Muted, the call stops listening; the teammate can still finish what it is saying.

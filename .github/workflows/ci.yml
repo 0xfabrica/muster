@@ -29,9 +29,6 @@ jobs:
           xcodebuild -version
           swift --version
 
-      # A change is done when it builds without warnings (AGENTS.md), so a warning fails the build.
-      - name: Build
-        run: swift build -Xswiftc -warnings-as-errors
-
-      - name: Run offline test suite
-        run: ./scripts/test-offline.sh
+      # SwiftPM builds both executables and both test targets in the same graph.
+      - name: Build and run offline tests
+        run: ./scripts/test-shards.sh

@@ -9,7 +9,6 @@ import SwiftUI
 struct PersonLine: View, Equatable {
     @Environment(AppModel.self) private var model
     @Environment(\.conversationScroller) private var scroller
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
 
     nonisolated static func == (lhs: PersonLine, rhs: PersonLine) -> Bool { lhs.message == rhs.message }
@@ -17,7 +16,7 @@ struct PersonLine: View, Equatable {
     var body: some View {
         if let quote = message.replyTo {
             VStack(alignment: .trailing, spacing: 3) {
-                QuoteLine(quote: quote) { scroller?.reveal(quote.messageID, reduceMotion: reduceMotion) }
+                QuoteLine(quote: quote) { scroller?.reveal(quote.messageID) }
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, 6)
                 bubble
@@ -45,6 +44,7 @@ struct RoomLine: View, Equatable {
     /// Read-only code inspection step currently running in a code room, if any.
     let activity: String?
     let projectRoot: URL?
+    @Environment(\.stepsOpen) private var showsActions
     @State private var hovering = false
     @State private var picking = false
 
@@ -71,15 +71,18 @@ struct RoomLine: View, Equatable {
                 if showsName {
                     RoomAuthorButton(author: author, roomID: roomID)
                 }
-                if let reasoning = message.reasoning, !reasoning.isEmpty {
-                    ReasoningDisclosure(text: reasoning, seconds: message.thoughtFor, live: isSpeaking && message.content.isEmpty)
+                // While it thinks this line is also the status, so the dots stay away.
+                let reasoning = message.reasoning ?? ""
+                let since = message.content.isEmpty ? model.thinking[message.id] : nil
+                if !reasoning.isEmpty {
+                    ReasoningDisclosure(text: reasoning, seconds: message.thoughtFor, since: since)
                 }
                 if let shown = message.shows.flatMap({ model.shownCard($0, of: author.id) }), let draft = shown.draft {
                     // The draft lives in the teammate's chat; sending it here sends that one.
                     DraftCard(message: shown, draft: draft, agentID: author.id)
                 } else if let note = message.voiceNote, !message.isError {
                     VoiceNoteCard(message: message, note: note)
-                } else {
+                } else if reasoning.isEmpty || since == nil || message.isError {
                     messageContent
                 }
                 // The work goes on in the teammate's own chat: drafts and questions wait there.
@@ -96,19 +99,6 @@ struct RoomLine: View, Equatable {
                     .padding(.leading, 6)
                     .padding(.top, message.reactions == nil ? 0 : 12)
                 }
-                // Actions and time under the line, in a row always kept, shown on hover.
-                if !message.isError, !message.content.isEmpty {
-                    Color.clear
-                        .frame(height: Theme.actionRow)
-                        .padding(.top, message.reactions == nil || message.tookOn != nil ? 0 : 12)
-                        .overlay(alignment: .leading) {
-                            if hovering || picking {
-                                MessageActions(message: message, picking: $picking)
-                                    .fixedSize()
-                                    .transition(.opacity)
-                            }
-                        }
-                }
             }
             Spacer(minLength: 60)
         }
@@ -122,7 +112,8 @@ struct RoomLine: View, Equatable {
     }
 
     private var messageContent: some View {
-        Group {
+        let framed = !message.isError && RenderCache.isFramed(message.content)
+        return Group {
             if message.isError {
                 Label(message.content, systemImage: "exclamationmark.circle")
                     .foregroundStyle(Theme.danger)
@@ -144,24 +135,22 @@ struct RoomLine: View, Equatable {
                 ) {
                     MessageBubble.markdown($0, mentioning: members, person: model.userName, root: root)
                 }.equatable()
+                    .environment(\.localFileRoot, root)
             }
         }
-        .font(Theme.body)
-        .lineSpacing(4)
-        .textSelection(.enabled)
-        // Still waiting for words: the dots sit loose, without a bubble.
-        .padding(.horizontal, message.content.isEmpty && !message.isError ? 4 : 15)
-        .padding(.vertical, 10)
-        .background(
-            message.content.isEmpty && !message.isError ? Color.clear : Theme.raised,
-            in: RoundedRectangle(cornerRadius: Theme.bubbleRadius, style: .continuous)
-        )
+        .replySurface(framed: framed, waiting: message.content.isEmpty && !message.isError)
         .mentionsYou(!message.isError && PersonMention.found(in: message.content, name: model.userName))
         .overlay(alignment: .bottomLeading) {
             if message.reactions != nil {
                 ReactionBadges(message: message).offset(x: 10, y: 16)
             }
         }
+        .actionsBeside(.trailing, shown: (hovering || picking || showsActions)
+            && !isSpeaking && !message.isError && !message.content.isEmpty) {
+            MessageActions(message: message, showsTime: false, picking: $picking)
+        }
+        // As wide as the cards at most, which leaves the actions their space.
+        .frame(maxWidth: Theme.cardWidth, alignment: .leading)
     }
 }
 
@@ -192,7 +181,7 @@ private struct RoomAuthorButton: View {
             .padding(.horizontal, 4)
             .padding(.vertical, 1)
             .background(
-                hovering || open ? Theme.hover : Color.clear,
+                Theme.hover.shown(when: hovering || open),
                 in: RoundedRectangle(cornerRadius: 5, style: .continuous)
             )
             .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
@@ -201,7 +190,7 @@ private struct RoomAuthorButton: View {
         .onHover { hovering = $0 }
         .animation(Theme.quick, value: hovering)
         .clickable()
-        .help("\(author.name) on \(modelLabel) — click to switch brain or edit")
+        .help("\(author.name) on \(modelLabel). Click to change its brain or edit it")
         .popover(isPresented: $open, arrowEdge: .bottom) {
             RoomMemberPopover(
                 agentID: author.id,
@@ -215,31 +204,32 @@ private struct RoomAuthorButton: View {
                 },
                 close: { open = false }
             )
+            .popoverSurface()
         }
     }
 }
 
-/// A quiet inline note when a teammate saves or forgets a room/crew memory during a room turn.
+/// A quiet line when a teammate saves or forgets something during a room turn. One line, however long
+/// the memory is: the rest, and who will know it, is in the tip and in the room's memory.
 struct RoomMemoryActivityLine: View {
     let activity: Activity
+
+    private var verb: String { activity.kind == .remember ? "Remembered" : "Forgot" }
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: activity.kind == .remember ? "bookmark" : "bookmark.slash")
                 .font(Theme.Glyph.smallButton)
                 .foregroundStyle(Theme.tertiary)
-            Text(activity.kind == .remember ? "Remembered: \(activity.subject)" : "Forgot: \(activity.subject)")
+            (Text("\(verb) ").foregroundStyle(Theme.tertiary) + Text(activity.subject).foregroundStyle(Theme.secondary))
                 .font(Theme.smallDetail)
-                .foregroundStyle(Theme.tertiary)
-                .lineLimit(2)
-            if let scope = activity.output, !scope.isEmpty {
-                Text("· \(scope)")
-                    .font(Theme.smallDetail)
-                    .foregroundStyle(Theme.tertiary.opacity(0.8))
-            }
-            Spacer(minLength: 0)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
+        .frame(maxWidth: Theme.cardWidth, alignment: .leading)
         .padding(.leading, 36)
+        .help(activity.output.map { "\(activity.subject)\n\($0)" } ?? activity.subject)
+        .accessibilityElement(children: .combine)
     }
 }
 

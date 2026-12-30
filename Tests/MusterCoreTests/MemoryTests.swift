@@ -171,7 +171,7 @@ struct MemoryTests {
         let model = AppModel.offline(store: StateStore(fileURL: directory.appendingPathComponent("state.json")),
                                      secrets: MemorySecrets.keyed)
         let agent = try #require(model.agents.first)
-        let roomA = model.addRoom(name: "Welcomd Office", memberIDs: [agent.id])
+        let roomA = model.addRoom(name: "Sample Office", memberIDs: [agent.id])
         let roomB = model.addRoom(name: "Personal", memberIDs: [agent.id])
 
         model.addMemory("Target launch date is Friday.", owner: nil, roomID: roomA.id)

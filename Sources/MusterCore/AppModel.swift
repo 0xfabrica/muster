@@ -99,12 +99,18 @@ public final class AppModel {
     /// Rooms with a conversation in progress, who has the floor in each, and any read-only repo
     /// inspection step currently running in a code room (keyed by room and by active line id).
     public internal(set) var roomSpeakers: [UUID: UUID] = [:]
+    /// Everyone writing in a room now: several when a message is for more than one.
+    public internal(set) var roomWriters: [UUID: [UUID]] = [:]
+    /// Teammates a post named while the room was already talking, and who named them: next to speak.
+    @ObservationIgnored var roomInvites: [UUID: [(guest: UUID, caller: UUID)]] = [:]
     public internal(set) var roomActivity: [UUID: String] = [:]
     public internal(set) var roomLineActivity: [UUID: String] = [:]
     public internal(set) var roomActiveLines: [UUID: Set<UUID>] = [:]
     public internal(set) var busyRoomIDs: Set<UUID> = []
     /// Half-typed composer drafts kept per teammate or room while switching around the crew.
     public internal(set) var drafts: [UUID: String] = [:]
+    /// Pending references live only as long as this app session, just like draft text.
+    var composerSelections: [ComposerPlace: ComposerSelection] = [:]
     /// Routine IDs paused together by "Pause All Routines", so resuming restores only those.
     public internal(set) var globallyPausedRoutineIDs: Set<UUID> = []
     /// Teammates paused until the person approves or denies something.
@@ -134,6 +140,12 @@ public final class AppModel {
     @ObservationIgnored let secrets: any SecretStore
     @ObservationIgnored let makeProvider: ProviderFactory
     @ObservationIgnored let sendMail: MailSending
+    @ObservationIgnored let xFetch: HTTPFetch
+    /// In-flight X draft publish message IDs: prevents concurrent double-posts.
+    public internal(set) var publishingXDraftIDs: Set<UUID> = []
+    /// Monotonic counter so stale X verification responses are discarded if credentials change or disconnect.
+    @ObservationIgnored var xSources: [UUID: [XTimelinePost]] = [:]
+    @ObservationIgnored var xVerificationGeneration = 0
     /// The full specs of a teammate's connector tools when they are offered compactly, for
     /// connector_tool_details and use_connector_tool during its turn.
     @ObservationIgnored var connectorDetails: [UUID: [String: ToolSpec]] = [:]
@@ -150,6 +162,7 @@ public final class AppModel {
     @ObservationIgnored let speechFetch: @Sendable (URLRequest) async throws -> Data
     @ObservationIgnored let telegramFetch: @Sendable (URLRequest) async throws -> Data
     @ObservationIgnored let slackFetch: @Sendable (URLRequest) async throws -> Data
+    @ObservationIgnored let imageFetch: @Sendable (URLRequest) async throws -> Data
     @ObservationIgnored let makeSocket: @Sendable () -> any ChatSocket
     @ObservationIgnored var slackRun: Task<Void, Never>?
     /// Slack messages are answered one after another, off the socket, which keeps acknowledging.
@@ -165,10 +178,210 @@ public final class AppModel {
     /// Tests hand in Google per account; the real one is built from the account's tokens.
     @ObservationIgnored let googleAPI: (@Sendable (GoogleAccount) -> any GoogleAPI)?
     @ObservationIgnored public let desktop: any DesktopReader
-    /// Apps the person allowed a teammate to look at, for the rest of its current answer.
+    /// Native Accessibility observer (Phase 1, ADR 0058).
+    @ObservationIgnored public let nativeDesktopObserver: any DesktopObserver
+    /// Native Accessibility Background executor (Phase 4, ADR 0058).
+    @ObservationIgnored public let nativeDesktopExecutor: any DesktopExecutor
+    /// Guarded on-demand window capturer (Phase 5, ADR 0058).
+    @ObservationIgnored public let desktopCapturer: any DesktopCapturer
+    /// Thread-safe cache of live protected AX control bounds per target window, feeding default capture guards.
+    @ObservationIgnored let desktopSensitiveRegions = DesktopSensitiveRegionCache()
+    /// Deadline waiter for desktop timeouts and routine consent expiry (injectable in offline tests).
+    @ObservationIgnored let desktopWaitUntil: DesktopDeadlineWait
+    /// How long a routine waits for a present person to approve a desktop request before expiring.
+    @ObservationIgnored public var routineDesktopWaitTimeout: TimeInterval = 30
+    /// Shared coordinator owning all desktop sessions, window/app locks, handover suspension and budgets.
+    @ObservationIgnored var _desktopCoordinator: DesktopCoordinator?
+    /// Shared MCP bridge and routine policy router backed by `_desktopCoordinator`.
+    @ObservationIgnored var _desktopRouter: DesktopBridgeAndRoutineRouter?
+    /// Backend selected for the current desktop answer/session per teammate; never switched mid-session.
+    @ObservationIgnored var sessionDesktopBackend: [UUID: DesktopBackendKind] = [:]
+    /// Active coordinator session ID per teammate.
+    @ObservationIgnored var activeDesktopSessions: [UUID: UUID] = [:]
+    /// Active MCP bridge session ID per teammate (scoped to Guide/Preview in `desktopRouter`).
+    @ObservationIgnored var activeBridgeGrantIDs: [UUID: UUID] = [:]
+    /// Active routine ID currently running on a teammate (cleared on routine completion).
+    @ObservationIgnored var activeRoutineRun: [UUID: UUID] = [:]
+    /// Latest typed observation per teammate and app (for bounds/overlay/verified actions).
+    @ObservationIgnored var typedLooks: [UUID: [String: DesktopObservation]] = [:]
+    /// Exact window targets (`DesktopTarget`) the person allowed a teammate to look at during this answer.
+    @ObservationIgnored var lookAllowedTargets: [UUID: Set<DesktopTarget>] = [:]
+    /// Apps the person allowed a teammate to look at on the legacy CLI path (when `mode == nil`).
     @ObservationIgnored var lookAllowed: [UUID: Set<String>] = [:]
     /// The latest look at each app, per teammate, until a step spends it. Its refs act on it.
     @ObservationIgnored var looks: [UUID: [String: DesktopWindow]] = [:]
+    /// Active Other apps mode per teammate, or nil for ordinary chat outside desktop modes (ADR 0058).
+    @ObservationIgnored var desktopModes: [UUID: DesktopMode] = [:]
+    /// Monotonic per-teammate generation incremented on every mode change, switch-off or stop (ADR 0058).
+    @ObservationIgnored var desktopGenerations: [UUID: UInt64] = [:]
+    /// Pending Other apps approval card IDs per teammate so mode/off/stop invalidates them at once.
+    @ObservationIgnored var pendingDesktopApprovals: [UUID: Set<UUID>] = [:]
+    /// Teammate currently awaiting push-to-talk model completion for latency tracking.
+    @ObservationIgnored var pttAwaitingCompletionAgentID: UUID?
+    /// Active Other apps overlay target shown over the target window in Guide or Preview (Phase 2).
+    public internal(set) var activeDesktopOverlay: DesktopOverlayTarget?
+    /// Active target app name per teammate in a desktop session, shown in NotchIsland (Phase 2/3).
+    public internal(set) var activeDesktopApps: [UUID: String] = [:]
+    /// Last honest stop/uncertainty notice from an emergency stop (Phase 2).
+    public internal(set) var lastDesktopStopNotice: String?
+    /// Live push-to-talk state for Other apps voice guidance (Phase 3).
+    public internal(set) var pushToTalkState: PushToTalkState = .idle
+    /// Timing measurement separating release-to-first-visible-feedback from model latency (Phase 3).
+    public internal(set) var lastPushToTalkTiming: PushToTalkTiming?
+    @ObservationIgnored var pttToken: UUID?
+    @ObservationIgnored var pttReleased = false
+    @ObservationIgnored var pttListener: CallListening?
+    @ObservationIgnored var pttListenTask: Task<Void, Never>?
+    @ObservationIgnored var pttTranscript: String?
+    @ObservationIgnored var pttError: String?
+    @ObservationIgnored var pttIntendedApp: DesktopAppInstance?
+    @ObservationIgnored var pttTargetAgentID: UUID?
+    @ObservationIgnored var pttTargetMode: DesktopMode? = .guide
+    @ObservationIgnored var pttMutedExistingCall = false
+    /// Teammates currently in an active desktop session (controls when global Esc×2 monitor registers).
+    public var hasActiveDesktopSessions: Bool {
+        activeDesktopOverlay != nil
+            || activeDriveCursor != nil
+            || !activeDesktopApps.isEmpty
+            || !pendingDesktopApprovals.isEmpty
+            || !desktopModes.isEmpty
+            || !activeDesktopSessions.isEmpty
+            || !activeBridgeGrantIDs.isEmpty
+            || pushToTalkState.isListening
+            || liveSession != nil
+    }
+    /// True while Full Live / Drive physical input or armed triggers need the global human kill-switch monitor.
+    public var isFullLiveDriveKillSwitchActive: Bool {
+        guard let session = liveSession else { return false }
+        return (session.permissions.allowFullLiveDrive && !session.drivePausedByKillSwitch)
+            || session.armedAction != nil
+            || activeDriveCursor != nil
+    }
+    /// True while the non-intrusive screen edge glow should frame the active display during
+    /// active Full Live / Drive (hides immediately on mute, handover, kill-switch, privacy pause, or close).
+    public var isFullLiveScreenGlowActive: Bool {
+        guard DrivePreferences.showScreenGlow,
+              let session = liveSession,
+              session.isFullLiveDriveActive,
+              session.micState == .listening else { return false }
+        return liveDriveStepsInFlight > 0 || activeDriveCursor != nil || session.workState.isBusy
+    }
+    /// What Drive is doing right now. The kill-switch reads it on every human input, so it covers
+    /// typing, shortcuts, queued steps and the gaps between steps, not only a moving cursor.
+    public var driveEngagement: DriveEngagement {
+        guard let session = liveSession,
+              session.permissions.allowFullLiveDrive,
+              !session.drivePausedByKillSwitch else { return .idle }
+        if liveDriveStepsInFlight > 0 { return .acting }
+        if let armed = session.armedAction { return armed.isConfirmed ? .armed : .idle }
+        // The person needs the pointer to answer an approval card.
+        if !isWaitingForApproval(session.agentID) {
+            if let run = liveDrivenRunID, run == liveOwnedRunID, activeRunIDs[session.agentID] == run { return .betweenSteps }
+            if let until = liveRealtimeDriveUntil, clock() < until { return .betweenSteps }
+        }
+        return .idle
+    }
+    /// Drive steps running or waiting for the desktop.
+    @ObservationIgnored var liveDriveStepsInFlight = 0
+    /// The Live-owned run that last used Drive.
+    @ObservationIgnored var liveDrivenRunID: UUID?
+    /// A Realtime brain has no run to follow; its next step is expected until this moment.
+    @ObservationIgnored var liveRealtimeDriveUntil: Date?
+    /// True when a click at this Quartz point would land on one of Muster's own windows.
+    @ObservationIgnored public var isOwnWindow: @MainActor (_ x: Double, _ y: Double) -> Bool = DriveSelfProtection.isOwnWindow
+    /// True when the keyboard goes to one of Muster's windows, including a panel over another app.
+    @ObservationIgnored public var hasOwnKeyWindow: @MainActor () -> Bool = DriveSelfProtection.hasKeyWindow
+    /// Moves the non-activating floating Live capsule out of the way when a Full Live Drive click
+    /// targets an underlying app control directly behind it (never when an approval is waiting).
+    @ObservationIgnored public var dodgeLiveCapsuleIfOccluding: @MainActor (_ x: Double, _ y: Double) -> Bool = { _, _ in false }
+    /// Brief UI settle pause before auto-observing an app after a Full Live Drive action
+    /// (zeroed in `AppModel.offline` so tests run without sleeping).
+    @ObservationIgnored public var fullLivePostActionSettleNanoseconds: UInt64 = 110_000_000
+    /// Live synthetic Drive cursor overlay indicator (ADR 0061, memory-only).
+    public internal(set) var activeDriveCursor: DriveCursorIndicator?
+    /// Ephemeral Muster Live session (Spec 0005, ADR 0060). Never persisted to `state.json`.
+    public internal(set) var liveSession: LiveSession?
+    /// Live audio level in 0...1, kept separate from `liveSession` so only level bars redraw.
+    public internal(set) var liveLevel: Double = 0
+    /// Single active owner of the microphone across Call, Push-to-Talk, and Live.
+    public internal(set) var microphoneOwner: MicrophoneOwner = .none
+    /// Whether the Live control indicator (floating capsule or island) is currently visible.
+    /// If hidden/closed while Live is running, Muster stops listening immediately.
+    public internal(set) var liveControlVisible: Bool = false
+    /// Zero-content monotonic latency metrics tracker for Live local & remote operations.
+    @ObservationIgnored public let liveLatencyTracker = LiveLatencyTracker()
+    /// Tag recorded on latency samples (`simulated`, `testAudio`, `disposableAppWorkspace`, `liveMic`).
+    @ObservationIgnored public var liveLatencySource: LiveLatencySource = .liveMic
+    /// Injectable monotonic nanosecond clock for deterministic latency tests.
+    @ObservationIgnored public var liveMonotonicNanos: @Sendable () -> UInt64 = { LiveLatencyTracker.monotonicNanos() }
+    /// Persistent continuous speech listener factory for Live; tests inject a synthetic fake.
+    @ObservationIgnored public var makeLiveListener: () -> any LiveListening = { ContinuousSpeechListener() }
+    /// Verified local macOS app launcher (`NSWorkspace`); tests inject a deterministic fake.
+    @ObservationIgnored public var liveAppLauncher: any LiveAppLaunching = WorkspaceAppLauncher()
+    /// Optional Realtime WebSocket transport factory; connected ONLY on compatible API + explicit opt-in.
+    @ObservationIgnored public var makeLiveRealtimeTransport: (LiveRealtimeKind) -> any LiveRealtimeTransport = { kind in
+        switch kind {
+        case .openAIRealtime: OpenAIRealtimeTransport()
+        case .geminiLive: GeminiLiveTransport()
+        }
+    }
+    /// Optional injectable frame producer for opt-in Live Vision streaming (Gemini Live, 1–3 fps, never persisted).
+    @ObservationIgnored public var captureLiveVisionFrame: (@MainActor () async -> (jpegData: Data, frameHash: String)?)?
+    /// ScreenCaptureKit display frame capturer for opted-in Full Live vision (ADR 0061).
+    @ObservationIgnored public var liveScreenCapturer: any LiveScreenFrameCapturing = SystemLiveScreenCapturer()
+    /// Ephemeral camera capturer factory for opted-in Full Live camera & hand-pose triggers (ADR 0061).
+    @ObservationIgnored public var makeLiveCameraCapturer: () -> any LiveCameraCapturing = { AVCaptureSessionCameraCapturer() }
+    /// Local on-device sound trigger detector factory (`SoundAnalysis` finger snap, ADR 0061).
+    @ObservationIgnored public var makeLiveSoundTriggerDetector: () -> any LiveSoundTriggerDetecting = { SoundAnalysisSnapDetector() }
+    /// Physical CoreGraphics `CGEvent` Drive sink (injectable fake in offline tests, ADR 0061).
+    @ObservationIgnored public var liveDriveSink: any DriveInputSink = CGEventDriveInputSink()
+    /// Native 24 kHz PCM16 audio output player for Gemini Live voice replies with instant barge-in.
+    @ObservationIgnored public var liveAudioOutputPlayer: any LiveAudioOutputPlaying = LivePCM24AudioPlayer()
+    /// Configurable Full Live screen frame rate (clamped 1.0...3.0 fps, default 1.5 fps).
+    @ObservationIgnored public var liveFullDriveVisionFPS: Double = 1.5
+    @ObservationIgnored var liveVisionStreamer = LiveVisionStreamer(minIntervalSeconds: 1.0)
+    /// Change-gated ephemeral screen ring (0 ms latest frame lookup + Retina display geometry).
+    @ObservationIgnored let liveScreenRing = LiveScreenRing()
+    /// The last frame the teammate was actually given. Its coordinates refer to this one, not to a
+    /// newer frame, perhaps of another display, that only Muster has seen.
+    @ObservationIgnored var liveSeenFrame: LiveCapturedFrame?
+    /// Remembers last instant local scroll for 15 s ("otra vez" / "un poco más").
+    @ObservationIgnored var liveLastInstantScroll: LiveInstantDriveCommand.LastScrollMemory?
+    @ObservationIgnored var liveDriveGuard: DriveSessionGuard?
+    @ObservationIgnored var liveCameraCapturer: (any LiveCameraCapturing)?
+    @ObservationIgnored var liveCameraTask: Task<Void, Never>?
+    @ObservationIgnored var liveLatestCameraFrame: LiveCapturedFrame?
+    @ObservationIgnored var liveSensitiveAppPollTask: Task<Void, Never>?
+    @ObservationIgnored var liveArmedExpiryTask: Task<Void, Never>?
+    @ObservationIgnored var liveLastDrivePoint: (x: Double, y: Double)?
+    @ObservationIgnored var liveListener: (any LiveListening)?
+    @ObservationIgnored var liveListenTask: Task<Void, Never>?
+    @ObservationIgnored var liveRealtimeTransport: (any LiveRealtimeTransport)?
+    @ObservationIgnored var liveRealtimeTask: Task<Void, Never>?
+    @ObservationIgnored let liveEventGate = LiveEventGate()
+    @ObservationIgnored var liveAudioSendQueue: [(stamp: LiveEventGate.Stamp, pcmData: Data, sampleRate: Int)] = []
+    @ObservationIgnored var liveAudioDrainTask: Task<Void, Never>?
+    @ObservationIgnored var liveAudioDrainID: UUID?
+    @ObservationIgnored var liveWorkTask: Task<Void, Never>?
+    @ObservationIgnored var liveLocalActionTask: Task<Void, Never>?
+    @ObservationIgnored var liveLocalActionID: UUID?
+    @ObservationIgnored var liveSpeechTask: Task<Void, Never>?
+    @ObservationIgnored var liveOwnedRunID: UUID?
+    @ObservationIgnored var liveActiveDesktopGeneration: UInt64?
+    @ObservationIgnored var liveSessionTakeoverEpoch: UInt64 = 0
+    @ObservationIgnored var liveSeenRealtimeToolCallIDs: Set<String> = []
+    @ObservationIgnored var activeRunIDs: [UUID: UUID] = [:]
+    @ObservationIgnored var liveSpokenOutputText: String?
+    /// Longest a spoken reply may keep the microphone closed, in case the voice never says it ended.
+    /// When the person last took control, and when the words being heard began, to tell a new
+    /// request from the end of an old one.
+    @ObservationIgnored var liveDrivePausedAtNanos: UInt64 = 0
+    @ObservationIgnored var liveUtteranceStart: (segmentID: UInt64, nanos: UInt64)?
+    @ObservationIgnored var liveSpokenReplyLimit: (String) -> Duration = { .seconds(8 + $0.count / 8) }
+    @ObservationIgnored var liveSegmenter = LiveSpeechSegmenter()
+    @ObservationIgnored var liveGeneration: UInt64 = 0
+    @ObservationIgnored var liveWasMutedBeforeHandOver = false
+    @ObservationIgnored var pttPausedLive = false
     @ObservationIgnored var speechTask: Task<Void, Never>?
     /// The call in progress, if any (ADR 0042).
     public internal(set) var call: Call?
@@ -221,6 +434,23 @@ public final class AppModel {
     @ObservationIgnored var jobEndsSeen: Set<String> = []
     /// Ends of jobs that came while their teammate was answering, for its next step.
     @ObservationIgnored var jobNotices: [UUID: [String]] = [:]
+    /// The tool call a teammate is running right now, so an approval card can record what it would
+    /// approve if Muster quits while it waits (ADR 0064).
+    @ObservationIgnored var activeToolCall: [UUID: ToolCall] = [:]
+    @ObservationIgnored var activeToolDepth: [UUID: Int] = [:]
+    /// After a relaunch, the one call the person has already approved; its card is reused, not
+    /// re-asked. A note in `restartNotes` tells the model to issue that call again.
+    @ObservationIgnored var restartedApproval: [UUID: PendingApprovalRecord] = [:]
+    @ObservationIgnored var restartNotes: [UUID: String] = [:]
+    /// Cards answered after a relaunch while their teammate was busy, for when it is free.
+    @ObservationIgnored var restartAnswers: [UUID: [(record: PendingApprovalRecord, approved: Bool)]] = [:]
+    /// How many background handoffs each teammate has started for the request it is on.
+    @ObservationIgnored var backgroundStarts: [UUID: (request: UUID?, count: Int)] = [:]
+    /// Handoffs whose teammate is working while its asker carries on (ADR 0065).
+    @ObservationIgnored var routineProposals: [UUID: RoutineProposal] = [:]
+    @ObservationIgnored var backgroundHandoffs: [UUID: BackgroundHandoff] = [:]
+    /// The screen model answering for a teammate inside a computer-mode answer (ADR 0068).
+    @ObservationIgnored var computerModes: [UUID: ComputerMode] = [:]
     @ObservationIgnored var roomRuns: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored let readWeb: WebReading
     @ObservationIgnored let fetchGitHubPR: GitHubPR.Fetching
@@ -291,19 +521,26 @@ public final class AppModel {
         speechFetch: @escaping @Sendable (URLRequest) async throws -> Data = SpeechRequest.fetch,
         telegramFetch: @escaping @Sendable (URLRequest) async throws -> Data = TelegramAPI.fetch,
         slackFetch: @escaping @Sendable (URLRequest) async throws -> Data = SlackAPI.fetch,
+        imageFetch: @escaping @Sendable (URLRequest) async throws -> Data = ImageMaker.fetch,
         makeSocket: @escaping @Sendable () -> any ChatSocket = { SystemSocket() },
         audio: any AudioPlaying = MacAudioPlayer(),
         google: (any GoogleAPI)? = nil,
         googleFor: (@Sendable (GoogleAccount) -> any GoogleAPI)? = nil,
         desktop: any DesktopReader = AgentDesktop(),
+        nativeDesktopObserver: any DesktopObserver = NativeAXObserver(),
+        nativeDesktopExecutor: (any DesktopExecutor)? = nil,
+        desktopCapturer: (any DesktopCapturer)? = nil,
+        desktopWaitUntil: DesktopDeadlineWait? = nil,
         /// On a first launch, the tools on this Mac the Lead may start on. The app passes what it
         /// finds; tests leave it empty so they behave the same on every Mac.
         firstLaunchBrains: [LocalBrain] = [],
         sendMail: @escaping MailSending = { try await SMTPSender.send(account: $0, password: $1, recipients: $2, message: $3) },
         fetchGitHubPR: @escaping GitHubPR.Fetching = GitHubPR.fetch,
-        fetchGitHubPRStatus: @escaping GitHubPR.StatusFetching = GitHubPR.fetchStatus
+        fetchGitHubPRStatus: @escaping GitHubPR.StatusFetching = GitHubPR.fetchStatus,
+        xFetch: @escaping HTTPFetch = XAPI.fetch
     ) {
         self.sendMail = sendMail
+        self.xFetch = xFetch
         self.fetchGitHubPR = fetchGitHubPR
         self.fetchGitHubPRStatus = fetchGitHubPRStatus
         self.store = store
@@ -319,17 +556,49 @@ public final class AppModel {
         self.speechFetch = speechFetch
         self.telegramFetch = telegramFetch
         self.slackFetch = slackFetch
+        self.imageFetch = imageFetch
         self.makeSocket = makeSocket
         self.audio = audio
         self.googleAPI = googleFor ?? google.map { api in { @Sendable _ in api } }
         self.desktop = desktop
+        self.nativeDesktopObserver = nativeDesktopObserver
+        if let nativeDesktopExecutor {
+            self.nativeDesktopExecutor = nativeDesktopExecutor
+        } else if let combined = nativeDesktopObserver as? any DesktopExecutor {
+            self.nativeDesktopExecutor = combined
+        } else if nativeDesktopObserver is UnavailableDesktopObserver {
+            self.nativeDesktopExecutor = ReadOnlyDesktopExecutor()
+        } else {
+            self.nativeDesktopExecutor = NativeAXBackgroundExecutor()
+        }
+        if let desktopCapturer {
+            self.desktopCapturer = desktopCapturer
+        } else if let combined = nativeDesktopObserver as? any DesktopCapturer {
+            self.desktopCapturer = combined
+        } else if nativeDesktopObserver is UnavailableDesktopObserver {
+            self.desktopCapturer = UnavailableDesktopCapturer()
+        } else {
+            let regionCache = desktopSensitiveRegions
+            self.desktopCapturer = GuardedDesktopCapturer(
+                bridge: SystemScreenCaptureBridge(),
+                clock: clock,
+                sensitiveRegions: { target in regionCache.regions(for: target) }
+            )
+        }
+        self.desktopWaitUntil = desktopWaitUntil ?? { deadline in
+            let remaining = deadline.timeIntervalSince(clock())
+            if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
+        }
         do {
             stored = try store.load()?.migrated() ?? .initial(localBrains: firstLaunchBrains)
         } catch {
             // A file that does not read is set aside, never overwritten, and the newest daily
             // copy that reads opens instead, so the crew comes back and keeps saving.
             if let recovered = try? store.recover(now: clock()) {
-                stored = recovered.state.migrated()
+                var backup = recovered.state
+                // A backup may predate consumption of an approval. Never replay it.
+                backup.pendingApprovals.removeAll { $0.queuedAt != nil }
+                stored = backup.migrated()
                 recoveryNote = "Muster could not read its file and opened the copy from "
                     + recovered.from.formatted(date: .abbreviated, time: .omitted)
                     + ". The unreadable file is kept as \(recovered.setAside.lastPathComponent)."
@@ -353,6 +622,11 @@ public final class AppModel {
         // The Keychain can ask macOS for a password. Read the provider keys off the main thread,
         // once, so a dialog never freezes the window while it is being built.
         preloadSecrets()
+        // Queuing appends the record, preserving approval order even for identical timestamps.
+        for record in rest.pendingApprovals where record.queuedAt != nil {
+            restartAnswers[record.agentID, default: []].append((record, true))
+        }
+        for id in Array(restartAnswers.keys) { continueAfterRestart(id) }
     }
 
     /// True only on a brand-new install with no conversation history yet.
@@ -409,8 +683,8 @@ public final class AppModel {
         ConnectorTools.isValidEnvironmentName(name) ? name : nil
     }
 
-    /// The preview waiting for the person's yes, shown as a sheet.
-    public var pendingCrew: CrewPreview?
+    /// The Import Teammates sheet is open: what Muster can read, then who is in the file.
+    public var importingCrew = false
 
     /// The room each teammate is working for, while work it took on there runs in its chat.
     @ObservationIgnored var workingFor: [UUID: UUID] = [:]
@@ -441,6 +715,10 @@ public final class AppModel {
     public internal(set) var calendarFeedURL: URL?
     /// Why the feed is on but not served, in a few words.
     public internal(set) var calendarFeedProblem: String?
+    /// The loopback listener for routine webhooks while any routine has one (ADR 0069).
+    @ObservationIgnored var webhookServer: WebhookServer?
+    /// Why a webhook is set up but not served, in a few words.
+    public internal(set) var webhookProblem: String?
 
     // MARK: Lookup
 
@@ -511,33 +789,122 @@ public final class AppModel {
 
     // MARK: Agents
 
+    /// Picks the best ready provider for a new teammate: the active teammate's ready brain first
+    /// (including a local CLI or Ollama if the person already put their active teammate on it),
+    /// then any provider with a saved API key or signed-in ChatGPT Plan.
+    private func preferredStartingProvider() -> (id: UUID, model: String) {
+        if let active = agent(selectedAgentID),
+           let config = provider(active.providerID) {
+            let activeReady: Bool
+            if config.id == ChatGPTPlan.providerID {
+                activeReady = rest.chatGPT?.isSignedIn == true
+            } else if config.requiresKey {
+                activeReady = !apiKey(for: config.id).isEmpty
+            } else {
+                activeReady = true
+            }
+            if activeReady {
+                return (config.id, active.model.isEmpty ? preferredModel(for: config.id) : active.model)
+            }
+        }
+        if let ready = rest.providers.first(where: { config in
+            if config.id == ChatGPTPlan.providerID { return rest.chatGPT?.isSignedIn == true }
+            return config.requiresKey && !apiKey(for: config.id).isEmpty
+        }) {
+            return (ready.id, preferredModel(for: ready.id))
+        }
+        let fallback = rest.providers[0]
+        return (fallback.id, fallback.defaultModel)
+    }
+
+    public func draftAgent() -> Agent {
+        let brain = preferredStartingProvider()
+        return Agent(
+            name: "",
+            providerID: brain.id,
+            model: brain.model,
+            tint: Agent.nextTint(after: rest.agents),
+            isPinned: rest.agents.isEmpty
+        )
+    }
+
+    /// Adds a drafted teammate to the crew, pins it if it's the first (main lead), selects its chat, and saves.
+    @discardableResult
+    public func addAgent(_ agent: Agent) -> Agent {
+        var added = agent
+        if state.agents.isEmpty { added.isPinned = true }
+        state.agents.append(added)
+        selectedRoomID = nil
+        selectedAgentID = added.id
+        save()
+        return added
+    }
+
     @discardableResult
     public func addAgent() -> Agent {
-        let provider = rest.providers[0]
+        let brain = preferredStartingProvider()
         let agent = Agent(
             name: "New teammate",
-            providerID: provider.id,
-            model: provider.defaultModel,
-            tint: Agent.nextTint(after: rest.agents)
+            providerID: brain.id,
+            model: brain.model,
+            tint: Agent.nextTint(after: rest.agents),
+            isPinned: state.agents.isEmpty
         )
         state.agents.append(agent)
+        selectedRoomID = nil
         selectedAgentID = agent.id
         save()
         return agent
     }
 
-    /// A teammate from a template, on the first brain that has a key, with the template's
+    /// Starts a warm, role-aware first message from a newly created teammate when its chat is empty
+    /// and its brain is ready. Infers specialty from the teammate's name and role and asks one
+    /// focused kickoff question without leaving a fake user bubble in the chat.
+    @discardableResult
+    public func greetNewTeammate(_ agentID: UUID) -> Bool {
+        guard let agent = agent(agentID),
+              messages(for: agentID).isEmpty,
+              !isStreaming(agentID),
+              let config = provider(agent.providerID),
+              !needsKey(agent),
+              !(config.id == ChatGPTPlan.providerID && rest.chatGPT?.isSignedIn != true)
+        else { return false }
+        let cleanName = agent.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, cleanName.caseInsensitiveCompare("New teammate") != .orderedSame else {
+            return false
+        }
+        startAnswerIfIdle(for: agentID, kickoff: Self.kickoffPrompt(for: agent, userName: userName))
+        return true
+    }
+
+    static func kickoffPrompt(for agent: Agent, userName: String) -> String {
+        let role = agent.role.trimmingCharacters(in: .whitespacesAndNewlines)
+        let roleLine = role.isEmpty
+            ? "Infer your specialty straight from your name (\(agent.name))."
+            : "Your role is: \(role)."
+        return """
+        \(userName) just created you as “\(agent.name)” and opened your chat. \(roleLine)
+        Welcome \(userName) proactively right now:
+        1. Write 1–2 short, natural sentences introducing yourself in character and jumping straight into how you can help.
+        2. Immediately call `ask_choices` (if available) with 1 crisp starting question and 3–4 concrete first actions for your specialty so \(userName) can kick off in one click; otherwise end with that single direct question.
+        Match \(userName)'s language (from their profile or your name/role). Stay concise; never list tools.
+        """
+    }
+
+    /// A teammate from a template, on the first ready brain, with the template's
     /// connectors switched on where the crew already has them.
     @discardableResult
     public func addAgent(from template: TeammateTemplate) -> Agent {
-        let provider = rest.providers.first { !apiKey(for: $0.id).isEmpty } ?? rest.providers[0]
+        let brain = preferredStartingProvider()
         let connectors = template.connectors.compactMap { id in
             rest.connectors.first { $0.templateID == id }.map { AgentConnector(connectorID: $0.id) }
         }
+        let skills = ensureStarterSkills(template.skills)
         let agent = Agent(
             name: template.name, role: template.role, instructions: template.instructions,
-            providerID: provider.id, model: provider.defaultModel,
-            tint: template.tint, look: template.look, connectors: connectors
+            providerID: brain.id, model: brain.model,
+            tint: template.tint, look: template.look, connectors: connectors, skills: skills,
+            isPinned: state.agents.isEmpty
         )
         state.agents.append(agent)
         state.routines += template.routines.map {
@@ -547,6 +914,7 @@ public final class AppModel {
                 dryRun: Routine.looksLikeItActs($0.instructions)
             )
         }
+        selectedRoomID = nil
         selectedAgentID = agent.id
         save()
         return agent
@@ -559,8 +927,9 @@ public final class AppModel {
     public struct Taught: Equatable, Sendable {
         public var instructions = false
         public var connectors = 0
+        public var skills = 0
         public var routines = 0
-        public var isEmpty: Bool { !instructions && connectors == 0 && routines == 0 }
+        public var isEmpty: Bool { !instructions && connectors == 0 && skills == 0 && routines == 0 }
     }
 
     @discardableResult
@@ -580,6 +949,10 @@ public final class AppModel {
             agent.connectors.append(AgentConnector(connectorID: connector.id))
             taught.connectors += 1
         }
+        for skillID in ensureStarterSkills(template.skills) where !agent.skills.contains(skillID) {
+            agent.skills.append(skillID)
+            taught.skills += 1
+        }
         state.agents[index] = agent
         let titles = Set(rest.routines.filter { $0.agentID == agentID }.map(\.title))
         for routine in template.routines where !titles.contains(routine.title) {
@@ -592,6 +965,15 @@ public final class AppModel {
         }
         save()
         return taught
+    }
+
+    /// Both chat selectors commit the provider and model together, preserving concurrent edits.
+    public func selectBrain(for id: UUID, providerID: UUID, model name: String) {
+        guard var latest = agent(id), provider(providerID) != nil,
+              latest.providerID != providerID || latest.model != name else { return }
+        latest.providerID = providerID
+        latest.model = name
+        updateAgent(latest)
     }
 
     public func updateAgent(_ agent: Agent) {
@@ -620,13 +1002,14 @@ public final class AppModel {
     }
 
     /// A copy with the same job, brain, skills and connectors, a fresh color, no conversation,
-    /// no memories and no routines. It sits right after the original, in the same folder.
+    /// no memories, no scratchpad and no routines. It sits right after the original, in the same folder.
     @discardableResult
     public func duplicateAgent(_ id: UUID) -> Agent? {
         guard let index = rest.agents.firstIndex(where: { $0.id == id }) else { return nil }
         var copy = rest.agents[index]
         copy.id = UUID()
         copy.name += " copy"
+        copy.scratchpad = []
         copy.tint = Agent.nextTint(after: rest.agents)
         copy.look = Look(matching: copy.tint)
         state.agents.insert(copy, at: index + 1)
@@ -641,14 +1024,19 @@ public final class AppModel {
 
     public func deleteAgent(_ id: UUID) {
         stop(id)
+        drafts[id] = nil
+        composerSelections[.chat(id)] = nil
         waitingCounts[id] = nil
         state.agents.removeAll { $0.id == id }
         state.conversations.removeAll { $0.agentID == id }
+        state.pendingApprovals.removeAll { $0.agentID == id }
+        for routine in state.routines where routine.agentID == id { forgetWebhook(of: routine) }
         for index in roomsOnly.indices {
             state.rooms[index].memberIDs.removeAll { $0 == id }
         }
         state.memories.removeAll { $0.ownerID == id }
         state.routines.removeAll { $0.agentID == id }
+        stopRoutineWebhooksIfUnused()
         unfile(id)
         checkpoints.forget(id)
         if call?.agentID == id { endCall() }
@@ -659,6 +1047,7 @@ public final class AppModel {
 
     public func clearConversation(_ agentID: UUID) {
         stop(agentID)
+        self[composer: .chat(agentID)].replyID = nil
         state.updateConversation(for: agentID) {
             $0.messages.removeAll()
             $0.loadedTools = nil
@@ -697,7 +1086,7 @@ public final class AppModel {
     /// password, the prompt waits without freezing the window; until it is answered, `needsKey`
     /// says nothing either way rather than claiming a key is missing.
     private func preloadSecrets() {
-        let keys = rest.providers.map { $0.id.uuidString } + [ElevenLabs.secretKey, DaytonaClient.apiKeyName]
+        let keys = rest.providers.map { $0.id.uuidString } + [ElevenLabs.secretKey, DaytonaClient.apiKeyName] + XAPI.SecretKey.all
         guard !keys.isEmpty else {
             keysReady = true
             return
@@ -718,6 +1107,7 @@ public final class AppModel {
                 }
                 self.keysReady = true
             }
+            secrets.retireOldItems()
         }
     }
 
@@ -820,7 +1210,15 @@ public final class AppModel {
     }
 
     /// `spoken`: said in a call, so the teammate is told to answer for the ear (ADR 0042).
-    func send(_ text: String, to agentID: UUID, references: [Reference], replyingTo: UUID?, spoken: Bool, settleCards: Bool = true) {
+    func send(
+        _ text: String,
+        to agentID: UUID,
+        references: [Reference],
+        replyingTo: UUID?,
+        spoken: Bool,
+        settleCards: Bool = true,
+        extraContext: String? = nil
+    ) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let files = references.filter { if case .file = $0 { true } else { false } }
         // A picture on its own is a message too.
@@ -831,8 +1229,9 @@ public final class AppModel {
             settleOpenShipPRsForTypedReply(text, in: agentID)
         }
 
-        var context = context(for: references, from: agentID)
-        if spoken { context = [context, Call.note].compactMap { $0 }.joined(separator: "\n\n") }
+        var contextParts = [context(for: references, from: agentID), extraContext].compactMap { $0 }.filter { !$0.isEmpty }
+        if spoken { contextParts.append(Call.note) }
+        let context: String? = contextParts.isEmpty ? nil : contextParts.joined(separator: "\n\n")
         var message = ChatMessage(role: .user, content: text, createdAt: clock(), context: context)
         message.attachments = files.isEmpty ? nil : files
         message.replyTo = replyingTo.flatMap { id in self.message(id, in: agentID) }.map { quote($0, speaker: agentID) }
@@ -847,12 +1246,33 @@ public final class AppModel {
         }
         lentConnectors[agentID] = lent.isEmpty ? nil : Set(lent)
         streamingAgentIDs.insert(agentID)
+        let runID = UUID()
+        activeRunIDs[agentID] = runID
+        let initialScope = answerScope(for: agentID)
         runs[agentID] = Task { [weak self] in
             // Answer again if something arrived after the last step could take it in.
-            repeat {
+            _ = await self?.respond(in: initialScope, depth: 0)
+            while !Task.isCancelled && !(self?.steering[agentID]?.isEmpty ?? true) {
                 _ = await self?.respond(agentID, depth: 0)
-            } while !Task.isCancelled && !(self?.steering[agentID]?.isEmpty ?? true)
-            self?.finish(agentID)
+            }
+            self?.finish(agentID, runID: runID)
+        }
+    }
+
+    /// Starts a greeting or continuation without adding a visible user message. A greeting
+    /// belongs only to the initial response, never to a follow-up queued while it runs.
+    func startAnswerIfIdle(for agentID: UUID, kickoff: String? = nil) {
+        guard agent(agentID) != nil, !isStreaming(agentID) else { return }
+        streamingAgentIDs.insert(agentID)
+        let runID = UUID()
+        activeRunIDs[agentID] = runID
+        let scope = answerScope(for: agentID)
+        runs[agentID] = Task { [weak self] in
+            _ = await self?.respond(in: scope, depth: 0, kickoff: kickoff)
+            while !Task.isCancelled && !(self?.steering[agentID]?.isEmpty ?? true) {
+                _ = await self?.respond(agentID, depth: 0)
+            }
+            self?.finish(agentID, runID: runID)
         }
     }
 
@@ -870,14 +1290,26 @@ public final class AppModel {
         struct Arguments: Decodable { let command: String? }
         guard let arguments = try? JSONDecoder().decode(Arguments.self, from: Data(call.arguments.utf8)),
               let command = arguments.command else { return false }
-        // `./scripts/test.sh` also counts when it is run as `sh scripts/test.sh` or with a path.
-        let name = check.hasPrefix("./") ? String(check.dropFirst(2)) : check
-        return command.contains(name)
+        // A substring can be an echo, a different package manager or a masked failure.
+        let invocation = command.split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ")
+        if invocation == check { return true }
+        guard check.hasPrefix("./") else { return false }
+        return ["sh", "bash"].contains { invocation == "\($0) \(check)" || invocation == "\($0) \(check.dropFirst(2))" }
     }
 
     public func stop(_ agentID: UUID) {
+        if pttToken != nil, pttTargetAgentID == agentID { cancelPushToTalk() }
         steering[agentID] = nil
         runs[agentID]?.cancel()
+        for handoff in backgroundHandoffs.values
+        where handoff.askerID == agentID || handoff.targetID == agentID {
+            handoff.task.cancel()
+        }
+        for answer in restartAnswers.removeValue(forKey: agentID) ?? [] where answer.approved {
+            settleUnused(answer.record)
+        }
+        dropRestartedApproval(of: agentID)
+        endDesktopSession(for: agentID, clearMode: true, dismissOverlay: true)
         denyPendingApprovals(for: agentID)
         stopSpeaking()
         // Stopping a teammate stops its work, background jobs included.
@@ -887,6 +1319,19 @@ public final class AppModel {
     func denyPendingApprovals(for agentID: UUID) {
         let pending = approvals.compactMap { $0.value.agentID == agentID ? $0.key : nil }
         for cardID in pending { resolveApproval(cardID, approve: false) }
+        // A card that waited across a relaunch has no in-memory continuation to deny. Deny it here
+        // as well, so stopping the teammate cannot leave a waiting card behind (ADR 0064).
+        let records = state.pendingApprovals.filter { $0.agentID == agentID }
+        guard !records.isEmpty else { return }
+        let ids = Set(records.map(\.id))
+        for index in conversations.conversations.indices {
+            for row in conversations.conversations[index].messages.indices
+            where ids.contains(conversations.conversations[index].messages[row].id) {
+                state.conversations[index].messages[row].activity?.status = .denied
+            }
+        }
+        state.pendingApprovals.removeAll { ids.contains($0.id) }
+        save()
     }
 
     // MARK: Balances
@@ -1113,6 +1558,12 @@ public final class AppModel {
                 ?? message.choice?.question
                 ?? message.plan.map { "plan: \($0.summary)" }
                 ?? ""
+            if text.isEmpty, let files = message.attachments {
+                text = files.compactMap { file in
+                    guard case let .file(_, path) = file else { return nil }
+                    return (path as NSString).lastPathComponent
+                }.joined(separator: ", ")
+            }
         }
         return Quote(messageID: message.id, author: author, text: text)
     }
@@ -1178,41 +1629,134 @@ public final class AppModel {
     }
 
     /// Shows a step's card in the teammate's chat. A step that asks waits on its card for the
-    /// person's OK, saved first so the card outlives a quit; nil means they said no, and the card
-    /// says so.
+    /// person's OK, saved first so the card outlives a quit (ADR 0064); nil means they said no,
+    /// and the card says so.
     func showCard(_ activity: Activity, to agentID: UUID, asking: Bool) async -> ChatMessage? {
+        // After a relaunch the person has already answered this exact call's card. Reuse it
+        // instead of asking twice; a different call still shows its own card.
+        if asking, let approved = restartedApproval[agentID] {
+            if let call = activeToolCall[agentID], approved.approves(call),
+               let card = message(approved.id, in: agentID) {
+                restartedApproval[agentID] = nil
+                updateMessage(approved.id, in: agentID) { $0.activity?.status = .running }
+                save()
+                return card
+            }
+            dropRestartedApproval(of: agentID)
+        }
         var activity = activity
         activity.status = asking ? .waiting : .running
         if asking { activity.asked = true }
         let card = addCard(activity, to: agentID)
         guard asking else { return card }
+        if let call = activeToolCall[agentID], activeToolDepth[agentID] == 0 {
+            state.pendingApprovals.append(PendingApprovalRecord(
+                id: card.id, agentID: agentID, call: call, createdAt: clock()
+            ))
+        }
         save()
         guard await requestApproval(for: card.id, agentID: agentID) else {
             updateMessage(card.id, in: agentID) { $0.activity?.status = .denied }
+            state.pendingApprovals.removeAll { $0.id == card.id }
+            save()
             return nil
         }
+        state.pendingApprovals.removeAll { $0.id == card.id }
+        save()
         return card
     }
 
     /// The person answers an approval card. Unknown or already answered cards are ignored.
     public func resolveApproval(_ messageID: UUID, approve: Bool) {
-        guard let waiter = approvals.removeValue(forKey: messageID) else { return }
+        if let waiter = approvals.removeValue(forKey: messageID) {
+            for index in conversations.conversations.indices {
+                if let row = conversations.conversations[index].messages.firstIndex(where: { $0.id == messageID }) {
+                    state.conversations[index].messages[row].activity?.status = approve ? .running : .denied
+                }
+            }
+            waiter.continuation.resume(returning: approve)
+            return
+        }
+        // The card may have waited since before a quit: there is no continuation to resume. Mark
+        // the card answered and let the model issue the same call again under this one-time yes.
+        guard let index = state.pendingApprovals.firstIndex(where: { $0.id == messageID && $0.queuedAt == nil })
+        else { return }
+        var pending = state.pendingApprovals.remove(at: index)
+        if approve && isStreaming(pending.agentID) {
+            pending.queuedAt = clock()
+            state.pendingApprovals.append(pending)
+        }
         for index in conversations.conversations.indices {
             if let row = conversations.conversations[index].messages.firstIndex(where: { $0.id == messageID }) {
                 state.conversations[index].messages[row].activity?.status = approve ? .running : .denied
             }
         }
-        waiter.continuation.resume(returning: approve)
+        restartAnswers[pending.agentID, default: []].append((pending, approve))
+        save()
+        continueAfterRestart(pending.agentID)
+    }
+
+    /// Gives a free teammate the next card the person answered after a restart. One at a time: a
+    /// yes belongs to one call, and an answer already under way was asked something else.
+    func continueAfterRestart(_ agentID: UUID) {
+        guard agent(agentID) != nil, !isStreaming(agentID),
+              var waiting = restartAnswers[agentID], !waiting.isEmpty else { return }
+        let (pending, approve) = waiting.removeFirst()
+        restartAnswers[agentID] = waiting.isEmpty ? nil : waiting
+        if pending.queuedAt != nil {
+            // Commit the dequeue before a provider can issue the call. A crash must not replay it.
+            state.pendingApprovals.removeAll { $0.id == pending.id }
+            flushSave()
+            do {
+                try store.save(state)
+            } catch {
+                saveError = "Could not save: \(error.localizedDescription)"
+                settleUnused(pending)
+                return
+            }
+        }
+        if approve {
+            restartedApproval[pending.agentID] = pending
+            restartNotes[pending.agentID] = """
+            You were waiting for \(userName)'s OK to call `\(pending.call.name)` with these arguments:
+            \(pending.call.arguments)
+            They said yes after Muster restarted. Call `\(pending.call.name)` again with exactly those \
+            arguments now; the card that waited is their yes, so no second approval is needed. If \
+            something has changed since, say so instead of calling.
+            """
+        } else {
+            restartNotes[pending.agentID] = """
+            You were waiting for \(userName)'s OK to call `\(pending.call.name)`. They said no after \
+            Muster restarted. Do not try that call again unchanged; say where things stand or \
+            continue another way.
+            """
+        }
+        startAnswerIfIdle(for: agentID)
+    }
+
+    /// Forgets a yes given after a restart. If its call never came, the card says it did not run.
+    func dropRestartedApproval(of agentID: UUID) {
+        restartNotes[agentID] = nil
+        if let record = restartedApproval.removeValue(forKey: agentID) { settleUnused(record) }
+    }
+
+    private func settleUnused(_ record: PendingApprovalRecord) {
+        if record.queuedAt != nil { state.pendingApprovals.removeAll { $0.id == record.id } }
+        settle(record.id, of: record.agentID, .failed, output: "Not run: the teammate did not go ahead with it after Muster restarted.")
+        save()
     }
 
     public func isWaitingForApproval(_ agentID: UUID) -> Bool {
-        (waitingCounts[agentID] ?? 0) > 0
+        (waitingCounts[agentID] ?? 0) > 0 || state.pendingApprovals.contains { $0.agentID == agentID && $0.queuedAt == nil }
     }
 
     /// The step a teammate is waiting on the person for, newest first: what it is and why, so it
     /// can be answered from outside its chat.
     public func pendingApproval(of agentID: UUID) -> (id: UUID, activity: Activity)? {
-        guard let message = messages(for: agentID).last(where: { $0.activity?.status == .waiting && approvals[$0.id] != nil }),
+        let pending = Set(state.pendingApprovals.map(\.id))
+        guard let message = messages(for: agentID).last(where: {
+            $0.activity?.status == .waiting && (approvals[$0.id] != nil || pending.contains($0.id))
+        }),
               let activity = message.activity else { return nil }
         return (message.id, activity)
     }
@@ -1292,17 +1836,35 @@ public final class AppModel {
         }
     }
 
-    func finish(_ agentID: UUID) {
+    func finish(_ agentID: UUID, runID: UUID? = nil) {
+        if let runID, let current = activeRunIDs[agentID], current != runID {
+            return
+        }
+        let finishedID = activeRunIDs.removeValue(forKey: agentID)
+        if let finishedID, liveOwnedRunID == finishedID {
+            liveOwnedRunID = nil
+            liveActiveDesktopGeneration = nil
+        }
         runs[agentID] = nil
         workingFor[agentID] = nil
-        lookAllowed[agentID] = nil
-        looks[agentID] = nil
+        dropRestartedApproval(of: agentID)
+        activeToolCall[agentID] = nil
+        activeToolDepth[agentID] = nil
+        activeRoutineRun[agentID] = nil
+        if pttAwaitingCompletionAgentID == agentID {
+            pttAwaitingCompletionAgentID = nil
+            lastPushToTalkTiming?.modelCompletedAt = clock()
+        }
+        // Release the request's desktop mode, session grants, pending cards, monitors and bridge
+        // grants so a subsequent ordinary chat starts clean with normal tools (ADR 0058).
+        endDesktopSession(for: agentID, clearMode: true, dismissOverlay: false)
         streamingAgentIDs.remove(agentID)
         // A stopped reply with nothing in it is just noise; a stopped handoff keeps its card.
         state.updateConversation(for: agentID) { conversation in
             conversation.messages.removeAll { $0.role == .assistant && $0.isBlank }
         }
         save()
+        continueAfterRestart(agentID)
     }
 
     /// Keeps the state: written off the main thread a moment later, with whatever else changed.

@@ -191,17 +191,26 @@ extension AppModel {
 
     private static func attentionDetail(for activity: Activity) -> String {
         switch activity.kind {
-        case .command: "Run `\(activity.subject)`"
+        case .command: "Run \(activity.subject)"
         case .web: "Read \(activity.subject)"
         case .connector:
             if let app = activity.app { "Use \(app): \(activity.subject)" }
             else { "Use \(activity.subject)" }
         case .macApp: "Update \(activity.app ?? "Mac app"): \(activity.subject)"
         case .google: "Update \(activity.app ?? "Google"): \(activity.subject)"
-        case .lookAt: "Look at \(activity.app ?? activity.subject)"
+        case .lookAt:
+            if let consent = activity.desktopConsent {
+                consent.attentionSummary
+            } else if !activity.subject.isEmpty,
+                      activity.subject.caseInsensitiveCompare(activity.app ?? "") != .orderedSame {
+                "Look at \(activity.subject)"
+            } else {
+                "Look at \(activity.app ?? activity.subject)"
+            }
         case .operate: "Act in \(activity.app ?? "app"): \(activity.subject)"
         case .handOver: "Take over \(activity.app ?? activity.subject)"
         case .loginRequest, .fillLogin, .fillCard, .fillAddress: "Vault: \(activity.subject)"
+        case .picture: "Make a picture: \(activity.subject)"
         case .cloudComputer: "Cloud computer: \(activity.subject)"
         default: activity.subject
         }

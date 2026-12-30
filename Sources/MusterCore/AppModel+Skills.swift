@@ -31,6 +31,32 @@ extension AppModel {
         return skill
     }
 
+    @discardableResult
+    public func installSkill(_ template: SkillTemplate) throws -> Skill {
+        let skill = try skillLibrary.install(template)
+        skillsVersion += 1
+        return skill
+    }
+
+    /// Installs any missing built-in starter skills from `SkillCatalog` and returns their IDs.
+    func ensureStarterSkills(_ ids: [String]) -> [String] {
+        var resolved: [String] = []
+        var installedAny = false
+        for id in ids {
+            if let existing = skillLibrary.skill(id) {
+                resolved.append(existing.id)
+                continue
+            }
+            guard let template = SkillCatalog.template(id: id) else { continue }
+            if let installed = try? skillLibrary.ensureInstalled(template) {
+                resolved.append(installed.id)
+                installedAny = true
+            }
+        }
+        if installedAny { skillsVersion += 1 }
+        return resolved
+    }
+
     public func removeSkill(_ id: String) throws {
         try skillLibrary.remove(id)
         for index in rest.agents.indices {

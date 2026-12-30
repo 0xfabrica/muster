@@ -15,6 +15,6 @@ are skipped; a failed turn shows the service's own words.
 **Its plan's limits** are not in this output, so Usage lists Codex with "Shows after a teammate
 answers through it" until a figure arrives by another way.
 
-**Gemini CLI next, not now.** Google's own CLI signs in with a Google account and has a free
-quota; it fits the same mould. It waits until it can be tried on a Mac that has it, rather than
-shipping flags no one has run.
+**Gemini next, through Antigravity CLI.** Google's Gemini CLI no longer carries individual
+Google AI Pro and Ultra accounts; its successor signs in with the same Google account. Gemini
+plan is now a local brain through that CLI (ADR 0070).

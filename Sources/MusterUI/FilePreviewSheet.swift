@@ -1,6 +1,9 @@
 import AppKit
 import MusterCore
+import PDFKit
+import QuickLookUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The file a message pointed at, shown over the chat: its words when they can be read, and a
 /// way to open it in its own app.
@@ -9,6 +12,10 @@ struct FilePreviewSheet: View {
     let file: PreviewedFile
     @State private var text: String?
     @State private var problem: String?
+    /// A file to look at rather than read, and what shows it.
+    @State private var look: Look?
+
+    private enum Look { case media(RichBlock.MediaKind), pdf, quickLook }
     @State private var markdownMode: MarkdownPreviewMode = .rendered
 
     private enum MarkdownPreviewMode: String, CaseIterable {
@@ -31,7 +38,7 @@ struct FilePreviewSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "doc.text")
+                Image(systemName: FileCard.symbol(for: file.url))
                     .font(Theme.Glyph.dataCard)
                     .foregroundStyle(Theme.secondary)
                 VStack(alignment: .leading, spacing: 1) {
@@ -57,7 +64,7 @@ struct FilePreviewSheet: View {
                     .fixedSize()
                     .accessibilityLabel("Markdown view")
                 }
-                let editors = ExternalEditor.installed
+                let editors = look != nil ? [] : ExternalEditor.installed
                 if editors.count == 1, let editor = editors.first {
                     Button("Open in \(editor.name)") { editor.open(file.url) }
                         .buttonStyle(SecondaryButtonStyle())
@@ -100,10 +107,21 @@ struct FilePreviewSheet: View {
 
     @ViewBuilder
     private var preview: some View {
-        if let text, !text.isEmpty {
+        if let look {
+            switch look {
+            case let .media(kind):
+                MediaRenderCard(kind: kind, alt: file.url.lastPathComponent, rawURL: file.url.absoluteString)
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .pdf: PDFPages(url: file.url)
+            case .quickLook: QuickLook(url: file.url)
+            }
+        } else if let text, !text.isEmpty {
             ScrollView {
                 if isMarkdown && markdownMode == .rendered {
                     RichTextView(text: text, style: "file-preview")
+                        // Its pictures are beside it.
+                        .environment(\.localFileRoot, file.url.deletingLastPathComponent())
                         .textSelection(.enabled)
                         .frame(maxWidth: Theme.readingWidth, alignment: .leading)
                         .padding(20)
@@ -143,6 +161,8 @@ struct FilePreviewSheet: View {
         text = nil
         problem = nil
         let url = file.url
+        look = Self.look(for: url)
+        guard look == nil else { return }
         let outcome: Result<String, PreviewReadError> = await Task.detached(priority: .userInitiated) {
             let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
             let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
@@ -164,9 +184,20 @@ struct FilePreviewSheet: View {
         switch outcome {
         case .success(let decoded):
             text = decoded
+        case .failure(.binary):
+            look = .quickLook
         case .failure(let error):
             problem = error.message
         }
+    }
+
+    private static func look(for url: URL) -> Look? {
+        // `.ts` is a video stream to macOS and TypeScript to everyone here.
+        guard let type = UTType(filenameExtension: url.pathExtension), url.pathExtension.lowercased() != "ts" else { return nil }
+        if type.conforms(to: .pdf) { return .pdf }
+        if type.conforms(to: .image) { return .media(.image) }
+        if type.conforms(to: .audiovisualContent) { return .media(.video) }
+        return nil
     }
 
     private enum PreviewReadError: Error {
@@ -181,6 +212,40 @@ struct FilePreviewSheet: View {
             }
         }
     }
+}
+
+private struct PDFPages: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.document = PDFDocument(url: url)
+        return view
+    }
+
+    func updateNSView(_ view: PDFView, context: Context) {
+        if view.document?.documentURL != url { view.document = PDFDocument(url: url) }
+    }
+}
+
+/// Any other file, as Finder shows it.
+private struct QuickLook: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> QLPreviewView {
+        let view = QLPreviewView(frame: .zero, style: .normal) ?? QLPreviewView()
+        view.autostarts = false
+        view.shouldCloseWithWindow = false
+        view.previewItem = url as NSURL
+        return view
+    }
+
+    func updateNSView(_ view: QLPreviewView, context: Context) {
+        if view.previewItem?.previewItemURL != url { view.previewItem = url as NSURL }
+    }
+
+    static func dismantleNSView(_ view: QLPreviewView, coordinator: ()) { view.close() }
 }
 
 /// Source files use the same token palette as code in replies, with a fixed line number gutter.

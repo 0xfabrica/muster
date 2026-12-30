@@ -52,26 +52,74 @@ struct DailyFlowTests {
         #expect(afterSecondRetry.last?.content == "Second try answer.")
     }
 
-    @Test func rewindToEditTrimsFromUserMessageAndReturnsItsText() async throws {
-        let (model, leadID, dir) = try makeModel([
-            .text("First reply"),
-            .text("Second reply"),
-        ])
+    @Test func editingOnlyReplacesHistoryOnResendAndRetainsFilesAndQuote() async throws {
+        let (model, lead, dir) = try makeModel([.text("First reply"), .text("Second reply"), .text("Revised")])
         defer { try? FileManager.default.removeItem(at: dir) }
+        model.send("First question", to: lead)
+        await model.waitForReply(lead)
+        let target = try #require(model.messages(for: lead).last)
+        let report = dir.appendingPathComponent("sales.csv")
+        try "April,20".write(to: report, atomically: true, encoding: .utf8)
+        let file = try model.importFile(report, for: lead)
+        model.send("Second question", to: lead, references: [file], replyingTo: target.id)
+        await model.waitForReply(lead)
+        let history = model.messages(for: lead)
+        let prompt = try #require(history.first { $0.content == "Second question" })
+        model.setDraft("Keep my draft", for: lead)
+        model[composer: .chat(lead)].replyID = target.id
+        let edit = try #require(model.prepareEdit(prompt.id, in: lead))
+        #expect(edit.original == prompt)
+        #expect(edit.laterCount == 1)
+        #expect(model.messages(for: lead) == history)
+        #expect(model.resendEdit(edit, text: " ", retaining: []) != nil)
+        #expect(model.messages(for: lead) == history)
+        #expect(model.resendEdit(edit, text: "Corrected", retaining: [file]) == nil)
+        await model.waitForReply(lead)
+        let result = model.messages(for: lead)
+        #expect(result.count == 4)
+        #expect(result.prefix(2).elementsEqual(history.prefix(2)))
+        let revised = try #require(result.first { $0.content == "Corrected" })
+        #expect(revised.attachments == [file])
+        #expect(revised.replyTo?.messageID == target.id)
+        #expect(result.last?.content == "Revised")
+        #expect(model.draft(for: lead) == "Keep my draft")
+        #expect(model.replyTarget(in: .chat(lead)) == target)
+    }
 
-        model.send("First question", to: leadID)
-        await model.waitForReply(leadID)
-        model.send("Second question with typo", to: leadID)
-        await model.waitForReply(leadID)
+    @Test func staleEditsNeverRemoveNewMessagesOrSendMissingFiles() throws {
+        let (model, lead, dir) = try makeModel()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var prompt = ChatMessage(role: .user, content: "")
+        let file = Reference.file(agentID: lead, path: "missing.csv")
+        prompt.attachments = [file]
+        model.append(prompt, to: lead)
+        #expect(model.quote(prompt, speaker: lead).text == "missing.csv")
+        let edit = try #require(model.prepareEdit(prompt.id, in: lead))
+        #expect(model.resendEdit(edit, text: "New", retaining: [file]) != nil)
+        model.append(ChatMessage(role: .assistant, content: "New reply"), to: lead)
+        let history = model.messages(for: lead)
+        #expect(model.resendEdit(edit, text: "New", retaining: []) != nil)
+        #expect(model.messages(for: lead) == history)
+    }
 
-        let msgs = model.messages(for: leadID)
-        #expect(msgs.count == 4)
-        let secondPrompt = try #require(msgs.first { $0.content == "Second question with typo" })
-        let restored = model.rewindToEdit(messageID: secondPrompt.id, in: leadID)
-
-        #expect(restored == "Second question with typo")
-        #expect(model.messages(for: leadID).count == 2)
-        #expect(model.messages(for: leadID).last?.content == "First reply")
+    @Test func replySelectionFollowsItsConversationAndClearsWithIt() throws {
+        let (model, lead, dir) = try makeModel()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let line = ChatMessage(role: .assistant, content: "Chat")
+        model.append(line, to: lead)
+        model[composer: .chat(lead)].replyID = line.id
+        let room = model.addRoom(memberIDs: [lead])
+        let other = ChatMessage(role: .assistant, content: "Room", author: lead)
+        model.updateRoom(room.id) { $0.messages.append(other) }
+        model[composer: .room(room.id)].replyID = other.id
+        model.selectedAgentID = lead
+        #expect(model.replyTarget(in: .chat(lead)) == line)
+        #expect(model.replyTarget(in: .room(room.id)) == other)
+        model.clearRoom(room.id)
+        #expect(model.replyTarget(in: .room(room.id)) == nil)
+        #expect(model.replyTarget(in: .chat(lead)) == line)
+        model.clearConversation(lead)
+        #expect(model.replyTarget(in: .chat(lead)) == nil)
     }
 
     @Test func pendingApprovalResolvesFromKeyboardAndSkipsLoginRequests() async throws {

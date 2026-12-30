@@ -83,8 +83,8 @@ extension AppModel {
         offeredModels[LocalBrain.openCode.providerID]?.removeAll { $0 == model }
     }
 
-    /// The models to offer for a provider: the ones Muster suggests and the provider's default
-    /// first, then what the provider lists, without repeats.
+    /// Every model known for a provider (live catalog + suggestions + default), without repeats.
+    /// Used when searching by name; default pickers show `frontierModelChoices(for:including:)`.
     public func modelChoices(for providerID: UUID) -> [String] {
         if providerID == ChatGPTPlan.providerID {
             var names: [String] = [ChatGPTPlan.latestModel]
@@ -108,16 +108,50 @@ extension AppModel {
             var seen = Set<String>()
             return names.filter { seen.insert($0).inserted }
         }
+        let live = offeredModels[providerID] ?? []
         var names = LocalBrain(providerID: providerID)?.suggestedModels ?? []
         if let config = provider(providerID) {
             // OpenAI keeps its own list: the plan and the API share the names, so both offer them
             // even before either has answered with what the account actually has.
             names += OpenAIModels.suggestions(for: config)
+            if live.isEmpty {
+                names += FrontierModels.fallbackSuggestions(for: config)
+            }
             if !config.defaultModel.isEmpty { names.insert(config.defaultModel, at: 0) }
         }
-        names += offeredModels[providerID] ?? []
+        names += live
         var seen = Set<String>()
         return names.filter { seen.insert($0).inserted }
+    }
+
+    /// Current top frontier models for default menus and pickers, hiding older generations and
+    /// dated snapshots unless searched. Always preserves `currentModel` if the teammate runs one.
+    public func frontierModelChoices(for providerID: UUID, including currentModel: String? = nil) -> [String] {
+        let config = provider(providerID)
+        if providerID == ChatGPTPlan.providerID {
+            let live = offeredModels[providerID] ?? []
+            let cached = rest.chatGPT?.availableModels?.map(\.id) ?? []
+            let source = !live.isEmpty ? live : (!cached.isEmpty ? cached : ChatGPTPlan.knownModels.map(\.id))
+            return FrontierModels.filter([ChatGPTPlan.latestModel] + source, provider: config, including: currentModel)
+        }
+        if providerID == LocalBrain.openCode.providerID {
+            let live = offeredModels[providerID] ?? []
+            return FrontierModels.filter([LocalBrain.openCodeAutoFreeModel] + live, provider: config, including: currentModel)
+        }
+        if providerID == LocalBrain.claudeCode.providerID {
+            let live = offeredModels[providerID] ?? []
+            let source = live.isEmpty ? LocalBrain.claudeCode.suggestedModels : live
+            return FrontierModels.filter(source, provider: config, including: currentModel)
+        }
+        let live = offeredModels[providerID] ?? []
+        if !live.isEmpty {
+            var source = live
+            if let def = config?.defaultModel, def == "openrouter/auto", !source.contains(def) {
+                source.insert(def, at: 0)
+            }
+            return FrontierModels.filter(source, provider: config, including: currentModel)
+        }
+        return FrontierModels.filter(modelChoices(for: providerID), provider: config, including: currentModel)
     }
 
     /// The exact model ID to assign when switching a teammate to `providerID`, avoiding empty
@@ -130,10 +164,22 @@ extension AppModel {
         }
         if providerID == LocalBrain.codex.providerID {
             if let def = provider(providerID)?.defaultModel, !def.isEmpty { return def }
-            return offeredModels[providerID]?.first ?? ""
+            return frontierModelChoices(for: providerID).first ?? offeredModels[providerID]?.first ?? ""
+        }
+        if providerID == LocalBrain.gemini.providerID {
+            if let def = provider(providerID)?.defaultModel, !def.isEmpty { return def }
+            return frontierModelChoices(for: providerID).first ?? offeredModels[providerID]?.first ?? ""
+        }
+        let live = offeredModels[providerID] ?? []
+        if !live.isEmpty {
+            let frontier = frontierModelChoices(for: providerID)
+            if let def = provider(providerID)?.defaultModel, !def.isEmpty, frontier.contains(def) {
+                return def
+            }
+            if let top = frontier.first, !top.isEmpty { return top }
         }
         if let def = provider(providerID)?.defaultModel, !def.isEmpty { return def }
-        return offeredModels[providerID]?.first ?? ""
+        return frontierModelChoices(for: providerID).first ?? ""
     }
 
     /// Exact human-readable model label for a `(model, providerID)` pair so the UI never hides
@@ -300,6 +346,23 @@ extension AppModel {
             state.chatGPT = ChatGPTLink(hostID: host)
             save()
         }
+    }
+
+    /// Who, if anyone, is signed in with Google in the Antigravity CLI that backs Gemini plan.
+    public func geminiLoginStatus() async -> GeminiLoginStatus {
+        await LocalBrainLocator().geminiLoginStatus()
+    }
+
+    /// Opens the Antigravity CLI's browser sign-in for the person's Google AI plan. The CLI keeps
+    /// the session; Muster stores no token. Answers what went wrong, or nil.
+    public func signInToGeminiPlan() async -> String? {
+        let failure = await LocalBrainLocator().signInToGemini()
+        if let failure {
+            diagnostics.record(.signIn, redactedSecrets(failure), at: clock())
+        } else {
+            await loadModels(for: LocalBrain.gemini.providerID, refresh: true)
+        }
+        return failure
     }
 
     private func chatGPTAccessToken() async throws -> String {

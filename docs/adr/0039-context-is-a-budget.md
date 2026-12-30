@@ -36,3 +36,14 @@ tokens it would save.
 The costs: an estimate that can be off for a model whose tokenizer differs a lot from four
 characters a token (the provider's own count corrects it from the second request on), and a window
 table to keep up as models change; a wrong small window compacts early, which is the safe side.
+
+**Connector results are trimmed before they are counted (2026-12-22).** Service APIs wrap a few values
+in links to themselves, internal ids and empty fields. `LeanJSON` drops those and keeps the order; a
+result still over the limit keeps every item of its list with long texts shortened, and the trimmed
+whole is saved for `read_output`, one item a line. Before, a connector result was cut to 12,000
+characters, then to 6,000, and the note said the whole was saved when it was not. On a public GitHub
+search of 10 pull requests, 40,085 characters become 15,906 trimmed and 11,179 as sent, with all 10
+readable where none was before. The cost: a field that was null or empty is absent.
+
+**Requests have the same bytes after a relaunch.** Keys are sorted, because dictionaries come out in
+a different order in every launch and a provider's cache only matches identical bytes.

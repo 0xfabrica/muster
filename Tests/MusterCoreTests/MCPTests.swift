@@ -981,3 +981,57 @@ struct MCPHTTPTests {
         #expect(caught == MCPError.rpc(code: 401, message: "Bad credentials"))
     }
 }
+
+@Suite("Lean connector results")
+struct LeanJSONTests {
+    @Test func whatNobodyReadsGoesAndTheOrderStays() {
+        let raw = #"{"total_count": 2, "items": [{"url": "https://api.github.com/x/1", "html_url": "https://github.com/x/1", "node_id": "abc", "events_url": "https://hub.test/e{/privacy}", "title": "One \"a\"", "closed_at": null, "body": "", "labels": [], "n": 1.50}, {"title": "Dos ñ"}]}"#
+        #expect(LeanJSON.compact(raw) == #"{"total_count":2,"items":[{"html_url":"https://github.com/x/1","title":"One \"a\"","labels":[],"n":1.50},"# + "\n" + #"{"title":"Dos ñ"}]}"#)
+    }
+
+    @Test func textAndBrokenJSONAreLeftAlone() {
+        for text in ["Two issues are open.", #"{"a": 1"#, #"{"a": 1} trailing"#, "[1, 2,]", "", "[draft] hello"] {
+            #expect(LeanJSON.compact(text) == nil)
+        }
+    }
+
+    @Test func aLongListKeepsEveryItemAndTheWholeIsSaved() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lean-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let items = (1...20).map { #"{"number":\#($0),"body":"\#(String(repeating: "b", count: 3_000))"}"# }
+        let raw = "[" + items.joined(separator: ",") + "]"
+        let lean = try #require(LeanJSON.compact(raw))
+        let spill = ToolSpill(root: folder)
+        let shown = ToolOutput.bounded(lean, tool: "use_connector_tool", spill: spill)
+        #expect(shown.count < ToolOutput.inlineLimit + 400)
+        #expect(shown.contains(#""number":1,"#) && shown.contains(#""number":20,"#))
+        // What was saved is all of it, one item a line, so the twentieth can be read alone.
+        let name = try #require(try FileManager.default.contentsOfDirectory(atPath: folder.path).first)
+        #expect(shown.contains(name))
+        let last = try spill.read(name, offset: 20, limit: 1)
+        #expect(last.contains(#""number":20"#) && last.count > 3_000 && !last.contains(#""number":19"#))
+    }
+
+    @Test func aCardNeverKeepsTheWholeOfALongResult() {
+        #expect(ToolOutput.forCard("short") == "short")
+        #expect(ToolOutput.forCard(String(repeating: "x", count: 90_000)).count < 13_000)
+    }
+
+    @Test func requestsAreTheSameBytesWhateverTheOrderTheyWereBuiltIn() throws {
+        let one = try JSONEncoder.request.encode(JSONValue.object(["b": .number(1), "a": .object(["z": .null, "y": .bool(true)])]))
+        #expect(String(decoding: one, as: UTF8.self) == #"{"a":{"y":true,"z":null},"b":1}"#)
+    }
+
+    /// Set `MUSTER_LEAN_SAMPLE` to a saved response to see what it comes down to.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MUSTER_LEAN_SAMPLE"] != nil))
+    func measuresASavedResponse() throws {
+        let path = try #require(ProcessInfo.processInfo.environment["MUSTER_LEAN_SAMPLE"])
+        let raw = try String(contentsOfFile: path, encoding: .utf8)
+        let clock = ContinuousClock()
+        var lean = ""
+        let took = clock.measure { lean = LeanJSON.compact(raw) ?? raw }
+        let digest = LeanJSON.digest(raw, limit: ToolOutput.inlineLimit)
+        print("LEAN raw \(raw.count) compact \(lean.count) digest \(digest?.count ?? -1) items \(ToolResult(digest ?? lean).rows.count) in \(took)")
+        print("LEAN before: items the model saw \(ToolResult(Retention.headTail(Retention.headTail(raw, limit: 12_000), limit: 6_000)).rows.count)")
+    }
+}

@@ -17,13 +17,13 @@ public struct Agent: Codable, Identifiable, Equatable, Sendable {
     public var look: Look
     /// Expressive eye personality; nil defaults to `.classic` so older state files decode unchanged.
     public var eyeStyle: EyeStyle?
-    /// Plush fur or crisp minimal flat vector finish; nil defaults to `.plush`.
+    /// An explicit finish takes precedence over the default for this silhouette.
     public var avatarFinish: AvatarFinish?
     /// Reads web pages without asking first. Commands always ask unless the teammate is in full access.
     public var trustsWeb: Bool
-    /// Runs commands and reads the web without asking, and drops the command sandbox: commands run
-    /// with the Mac's own permissions and can write anywhere the app can. Anything that leaves the
-    /// Mac (mail, posts, connectors that change things) still asks.
+    /// Runs commands, reads the web and uses its connectors without asking, and drops the command
+    /// sandbox: commands run with the Mac's own permissions and can write anywhere the app can.
+    /// Mail, posts and connector tools marked as destructive still ask.
     public var fullAccess: Bool = false
     /// The connectors this teammate may use, and which of them it may read without asking.
     public var connectors: [AgentConnector]
@@ -50,6 +50,12 @@ public struct Agent: Codable, Identifiable, Equatable, Sendable {
     public var heartbeat: Heartbeat?
     /// Whether Daytona's approval-gated cloud computer tool is available in this teammate's chats.
     public var daytonaEnabled: Bool
+    /// Notes and checklist items this teammate keeps for itself across chats (ADR 0067).
+    public var scratchpad: [ScratchItem]
+    /// The provider and model that do screen work for this teammate when its own brain cannot
+    /// see, or when it is told to hand a computer task over (ADR 0068). Nil means its own brain.
+    public var computerProviderID: UUID?
+    public var computerModel: String?
 
     public init(
         id: UUID = UUID(),
@@ -74,7 +80,10 @@ public struct Agent: Codable, Identifiable, Equatable, Sendable {
         backupProviderID: UUID? = nil,
         backupModel: String? = nil,
         reasoningEffort: ReasoningEffort = .automatic,
-        daytonaEnabled: Bool = false
+        daytonaEnabled: Bool = false,
+        scratchpad: [ScratchItem] = [],
+        computerProviderID: UUID? = nil,
+        computerModel: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -99,6 +108,9 @@ public struct Agent: Codable, Identifiable, Equatable, Sendable {
         self.backupModel = backupModel
         self.reasoningEffort = reasoningEffort
         self.daytonaEnabled = daytonaEnabled
+        self.scratchpad = scratchpad
+        self.computerProviderID = computerProviderID
+        self.computerModel = computerModel
     }
 
     /// The project folder, when it still exists.
@@ -112,13 +124,15 @@ public struct Agent: Codable, Identifiable, Equatable, Sendable {
     /// Resolved eye personality (defaults to `.classic` for teammates saved before eye styles existed).
     public var resolvedEyeStyle: EyeStyle { eyeStyle ?? .classic }
 
-    /// Resolved avatar surface finish (defaults to `.plush`).
-    public var resolvedFinish: AvatarFinish { avatarFinish ?? .plush }
+    /// Imported silhouettes keep their original treatment unless the person chooses another.
+    public var resolvedFinish: AvatarFinish {
+        avatarFinish ?? (customLook == nil ? .flat : .plush)
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, role, instructions, providerID, model, symbol, tint, look, eyeStyle, avatarFinish
         case trustsWeb, fullAccess, connectors, skills, project, holdsWork, customLook
-        case isPinned, isHidden, backupProviderID, backupModel, reasoningEffort, heartbeat, googleAccountID, daytonaEnabled
+        case isPinned, isHidden, backupProviderID, backupModel, reasoningEffort, heartbeat, googleAccountID, daytonaEnabled, scratchpad, computerProviderID, computerModel
     }
 
     /// Fields added after the first release decode with defaults, so older state files still open.
@@ -150,6 +164,9 @@ public struct Agent: Codable, Identifiable, Equatable, Sendable {
         googleAccountID = try container.decodeIfPresent(UUID.self, forKey: .googleAccountID)
         heartbeat = try container.decodeIfPresent(Heartbeat.self, forKey: .heartbeat)
         daytonaEnabled = try container.decodeIfPresent(Bool.self, forKey: .daytonaEnabled) ?? false
+        scratchpad = try container.decodeIfPresent([ScratchItem].self, forKey: .scratchpad) ?? []
+        computerProviderID = try container.decodeIfPresent(UUID.self, forKey: .computerProviderID)
+        computerModel = try container.decodeIfPresent(String.self, forKey: .computerModel)
     }
 
     /// The avatar color a new teammate gets: the first one nobody uses yet.
@@ -189,6 +206,30 @@ public enum Tint: String, Codable, CaseIterable, Sendable {
     case sage, amber, iris, sky, coral, rose
     // Six extra curated tones: vivid enough for avatars, warm enough for light and dark themes.
     case mint, cobalt, orchid, terracotta, sand, slate
+
+    /// Spectrum order for color pickers: warm reds/oranges/yellows through greens, blues, violets, pink, caramel and graphite.
+    public static let paletteOrder: [Tint] = [
+        .coral, .terracotta, .amber, .mint, .sage, .sky,
+        .cobalt, .iris, .orchid, .rose, .sand, .slate,
+    ]
+
+    /// Human-readable color name matching the vibrant avatar palette.
+    public var displayName: String {
+        switch self {
+        case .coral: "Red"
+        case .terracotta: "Orange"
+        case .amber: "Yellow"
+        case .mint: "Green"
+        case .sage: "Turquoise"
+        case .sky: "Blue"
+        case .cobalt: "Indigo"
+        case .iris: "Violet"
+        case .orchid: "Magenta"
+        case .rose: "Pink"
+        case .sand: "Caramel"
+        case .slate: "Graphite"
+        }
+    }
 }
 
 /// Surface treatment for a teammate's character: studio-lit plush fur or crisp minimal flat vector.
@@ -206,7 +247,7 @@ public enum AvatarFinish: String, Codable, CaseIterable, Sendable {
 /// Expressive eye personalities for character avatars. Every style is baked into cached pictures
 /// and animates with Core Animation when live, keeping idle CPU at zero.
 public enum EyeStyle: String, Codable, CaseIterable, Sendable {
-    /// Signature upright cream pills.
+    /// Paired pill eyes with a slight lean.
     case classic
     /// Larger, bright curious ovals.
     case wide
@@ -288,6 +329,7 @@ public struct ProviderConfig: Codable, Identifiable, Equatable, Sendable {
         case .claudeCode: return "claude"
         case .openCode: return "opencode"
         case .codex: return "openai"
+        case .gemini: return "gemini"
         case nil: break
         }
         if id == ChatGPTPlan.providerID { return "openai" }
@@ -331,7 +373,7 @@ public struct ProviderConfig: Codable, Identifiable, Equatable, Sendable {
             ProviderConfig(
                 name: "Anthropic",
                 baseURL: URL(string: "https://api.anthropic.com/v1")!,
-                defaultModel: "claude-sonnet-5-5"
+                defaultModel: "claude-sonnet-5-6"
             ),
             ProviderConfig(name: "OpenAI", baseURL: URL(string: "https://api.openai.com/v1")!, defaultModel: "gpt-5-mini"),
             ProviderConfig(
@@ -363,8 +405,12 @@ public struct ProviderConfig: Codable, Identifiable, Equatable, Sendable {
         }
     }
 
-    /// Whether its models take pictures. DeepSeek's API reads text only.
-    public var seesPictures: Bool { baseURL.host?.contains("deepseek") != true }
+    /// Whether its models take pictures. DeepSeek's API and Antigravity's text-only headless
+    /// prompt read text only.
+    public var seesPictures: Bool {
+        if LocalBrain(providerID: id) == .gemini { return false }
+        return baseURL.host?.contains("deepseek") != true
+    }
 
     /// DeepSeek retired `deepseek-chat`; its API serves this one now.
     public static let deepSeekModel = "deepseek-flash"
@@ -393,7 +439,8 @@ public enum ModelName {
                 if isNumber, let last = groups.last, last.last?.isNumber == true {
                     groups[groups.count - 1] += "." + part
                 } else {
-                    groups.append(isNumber ? part : part.capitalized)
+                    let word = part == "xhigh" ? "XHigh" : part.capitalized
+                    groups.append(isNumber ? part : word)
                 }
             }
             return groups.joined(separator: " ")
@@ -445,9 +492,15 @@ public struct Activity: Codable, Equatable, Sendable {
         case backup
         /// A message it posted in a room it sits in; `app` is the room, `subject` the words.
         case roomPost
+        /// A picture made with the person's key; `subject` is the description, `app` the model.
+        case picture
     }
     public enum Status: String, Codable, Sendable { case waiting, running, done, denied, failed }
 
+    public enum RoutineChange: String, Codable, Sendable {
+        case scheduled, edited, paused, resumed
+    }
+    public var routineChange: RoutineChange?
     public var kind: Kind
     /// The command, URL, file path, remembered fact or connector tool.
     public var subject: String
@@ -459,6 +512,8 @@ public struct Activity: Codable, Equatable, Sendable {
     /// so the card reads on its own. A Mac app that only reads leaves `arguments` nil and shows as a line.
     public var app: String?
     public var arguments: String?
+    /// Only a completed foreground process supplies this. Never infer it from printed text.
+    public var commandExitCode: Int32?
     /// A command started in the background: its job id (ADR 0038).
     public var jobID: String?
     /// How that job ended, for its badge ("Exit 0", "Stopped"); nil while it runs.
@@ -472,6 +527,11 @@ public struct Activity: Codable, Equatable, Sendable {
     /// The step waited on the person's yes. While its turn goes on it stays a line of its own,
     /// so what they just allowed does not vanish into a fold.
     public var asked: Bool?
+    /// Structured consent metadata for Other apps read, capture and remote-upload approvals
+    /// so every approval surface renders the exact authorized window, scope, provider and duration.
+    public var desktopConsent: DesktopConsentDetail?
+    /// Pictures, videos and sounds this step left in the workspace, shown under it.
+    public var files: [String]?
 
     public init(
         kind: Kind,
@@ -481,7 +541,8 @@ public struct Activity: Codable, Equatable, Sendable {
         output: String? = nil,
         app: String? = nil,
         arguments: String? = nil,
-        jobID: String? = nil
+        jobID: String? = nil,
+        desktopConsent: DesktopConsentDetail? = nil
     ) {
         self.kind = kind
         self.subject = subject
@@ -491,6 +552,7 @@ public struct Activity: Codable, Equatable, Sendable {
         self.app = app
         self.arguments = arguments
         self.jobID = jobID
+        self.desktopConsent = desktopConsent
     }
 
     /// What the teammate is doing while this runs, in a few words for the line under its work.
@@ -513,12 +575,23 @@ public struct Activity: Codable, Equatable, Sendable {
         case .macApp: "Working in \(app ?? "a Mac app")"
         case .google: "Working in \(app ?? "Google")"
         case .openApps: "Looking at which apps are open"
-        case .lookAt: "Looking at \(app ?? "an app")"
+        case .lookAt:
+            if let consent = desktopConsent {
+                switch consent.purpose {
+                case .readWindow: "Reading \(consent.appName)"
+                case .captureCrop: "Capturing a region of \(consent.appName)"
+                case .captureFullWindow: "Capturing \(consent.appName)"
+                case .sendCaptureToProvider: "Sending \(consent.appName) capture to \(consent.providerName ?? "provider")"
+                }
+            } else {
+                "Looking at \(app ?? "an app")"
+            }
         case .operate: "Working in \(app ?? "an app")"
         case .handOver: "Waiting for you in \(app ?? "an app")"
         case .loginRequest, .fillLogin, .fillCard, .fillAddress: "Filling in \(app ?? "a form")"
         case .backup: "Switching to its backup brain"
         case .roomPost: "Posting in \(app ?? "a room")"
+        case .picture: "Making a picture"
         case .cloudComputer: "Working on a Daytona computer"
         }
     }
@@ -536,10 +609,16 @@ public struct Activity: Codable, Equatable, Sendable {
         case .macApp: ("\(subject) in \(app ?? "a Mac app")", "\(subject) in \(app ?? "a Mac app")")
         case .google: ("\(subject) in \(app ?? "Google")", "\(subject) in \(app ?? "Google")")
         case .openApps: ("see which apps are open", "looked at which apps are open")
-        case .lookAt: ("look at \(app ?? "an app")'s window", "looked at \(app ?? "an app")'s window")
+        case .lookAt:
+            if let consent = desktopConsent {
+                (consent.attentionSummary, consent.attentionSummary)
+            } else {
+                ("look at \(app ?? "an app")'s window", "looked at \(app ?? "an app")'s window")
+            }
         case .loginRequest: ("ask for a login for \(subject)", "asked for a login for \(subject)")
         case .fillCard: ("fill the card \(subject) in \(app ?? "an app")", "filled the card \(subject) in \(app ?? "an app")")
         case .backup: ("answer with \(subject)", "answered with \(subject), since my own brain failed")
+        case .picture: ("make the picture: \(subject)", "made a picture (\((files ?? []).joined(separator: ", "))): \(subject)")
         case .roomPost: ("post in \(app ?? "a room")", "posted in \(app ?? "a room"): \(subject)")
         case .cloudComputer: ("\(subject)", "\(subject)")
         case .fillAddress: ("fill the address \(subject) in \(app ?? "an app")", "filled the address \(subject) in \(app ?? "an app")")
@@ -549,7 +628,7 @@ public struct Activity: Codable, Equatable, Sendable {
         case .list: ("list \(subject.isEmpty ? "my workspace" : subject)", "listed \(subject.isEmpty ? "my workspace" : subject)")
         case .remember: ("remember \"\(subject)\"", "remembered \"\(subject)\"")
         case .forget: ("forget \"\(subject)\"", "forgot \"\(subject)\"")
-        case .schedule: ("schedule the routine \(subject)", "scheduled the routine \(subject)")
+        case .schedule: ("manage the routine \(subject)", "\(routineChange?.rawValue ?? "scheduled") the routine \(subject)")
         case .unschedule: ("cancel the routine \(subject)", "cancelled the routine \(subject)")
         case .skill: ("use the skill \(subject)", "used the skill \(subject)")
         case .connector:
@@ -572,7 +651,7 @@ public struct Activity: Codable, Equatable, Sendable {
         }
         switch status {
         case .denied: return "[I asked to \(ask) and was told no]"
-        case .failed: return "[I tried to \(ask) and it failed: \(output ?? "")]"
+        case .failed: return "[I tried to \(ask) and it failed: \((output ?? "").prefix(600))]"
         case .waiting, .running: return "[I was about to \(ask) when this was interrupted]"
         case .done:
             let result = (output ?? "").prefix(600)
@@ -592,7 +671,11 @@ public struct Handoff: Codable, Equatable, Sendable {
     public var hold: Hold?
     /// Where the work stands, as the teammate said in its last line (ADR 0054). Nil when it said
     /// nothing in that shape, and for handoffs from before outcomes.
+    public var routineHandoff: RoutineHandoff?
     public var outcome: HandoffOutcome?
+
+    /// Only the person may see a held reply until they pass it on.
+    var canShareReply: Bool { hold == nil || hold == .passed }
 
     public enum Hold: String, Codable, Sendable {
         /// The answer is in and waits for the person.
@@ -693,6 +776,7 @@ public struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     public var author: UUID?
     /// For an `assistant` message that is a handoff card rather than text.
     public var handoff: Handoff?
+    public var handoffOriginID: UUID?
     /// For an `assistant` message that is a tool activity card rather than text.
     public var activity: Activity?
     /// For an `assistant` message that is the teammate's plan for the current job, ticked off as
@@ -910,13 +994,15 @@ public struct Conversation: Codable, Equatable, Sendable {
             } else if let handoff = message.handoff {
                 let name = names[handoff.teammateID] ?? "a teammate"
                 var text = "[I asked \(name): \(handoff.request)]"
-                if let reply = handoff.reply {
-                    text += handoff.hold == .kept
-                        ? "\n[\(name) answered, but the person kept it back]"
-                        : "\n[\(name) answered: \(reply)]"
-                    if handoff.hold != .kept, let outcome = handoff.outcome {
+                if handoff.canShareReply, let reply = handoff.reply {
+                    text += "\n[\(name) answered: \(reply)]"
+                    if let outcome = handoff.outcome {
                         text += "\n[Outcome: \(outcome.line)]"
                     }
+                } else if handoff.hold == .kept {
+                    text += "\n[\(name) answered, but the person kept it back]"
+                } else if handoff.hold == .waiting {
+                    text += "\n[\(name) answered, awaiting the person's review]"
                 }
                 turns.append(ChatTurn(role: .assistant, content: text))
             } else if !message.content.isEmpty, message.role == .assistant, let note = message.reactionNote {
@@ -1077,11 +1163,18 @@ public struct AppState: Codable, Equatable, Sendable {
     /// The port the routines' calendar is served on, or nil when it is off. Its secret path is
     /// in the Keychain.
     public var calendarFeedPort: UInt16?
+    /// The loopback port the routines' webhooks are served on, or nil when no routine has one
+    /// (ADR 0069). Each routine's secret path is in the Keychain.
+    public var webhookPort: UInt16?
     /// Daytona computers are remote resources, kept separate from local teammate Workspaces.
     public var daytonaComputers: [DaytonaComputer]
     /// Whether the person has finished (or skipped) the first-launch teammate setup.
     /// Decodes as true for older state files so existing users are never interrupted.
     public var onboardingCompleted: Bool
+    /// Approval cards that were waiting for the person when Muster quit (ADR 0064).
+    public var pendingApprovals: [PendingApprovalRecord]
+    /// Connected X (Twitter) API v2 metadata. Tokens and keys live only in the Keychain.
+    public var xAccount: XAccount?
 
     public init(
         providers: [ProviderConfig],
@@ -1108,7 +1201,9 @@ public struct AppState: Codable, Equatable, Sendable {
         mailAccounts: [MailAccount] = [],
         usage: UsageLedger = UsageLedger(),
         daytonaComputers: [DaytonaComputer] = [],
-        onboardingCompleted: Bool = true
+        onboardingCompleted: Bool = true,
+        pendingApprovals: [PendingApprovalRecord] = [],
+        xAccount: XAccount? = nil
     ) {
         self.providers = providers
         self.agents = agents
@@ -1135,10 +1230,12 @@ public struct AppState: Codable, Equatable, Sendable {
         self.usage = usage
         self.daytonaComputers = daytonaComputers
         self.onboardingCompleted = onboardingCompleted
+        self.pendingApprovals = pendingApprovals
+        self.xAccount = xAccount
     }
 
     private enum CodingKeys: String, CodingKey {
-        case providers, agents, conversations, rooms, memories, routines, connectors, userName, userAbout, macApps, speech, chatGPT, google, computerUse, logins, cards, readUpTo, telegram, slack, folders, addresses, mailAccounts, usage, calendarFeedPort, daytonaComputers, onboardingCompleted
+        case providers, agents, conversations, rooms, memories, routines, connectors, userName, userAbout, macApps, speech, chatGPT, google, computerUse, logins, cards, readUpTo, telegram, slack, folders, addresses, mailAccounts, usage, calendarFeedPort, webhookPort, daytonaComputers, onboardingCompleted, pendingApprovals, xAccount
     }
 
     /// Fields added after the first release decode with defaults, so older state files still open.
@@ -1168,8 +1265,11 @@ public struct AppState: Codable, Equatable, Sendable {
         mailAccounts = try container.decodeIfPresent([MailAccount].self, forKey: .mailAccounts) ?? []
         usage = try container.decodeIfPresent(UsageLedger.self, forKey: .usage) ?? UsageLedger()
         calendarFeedPort = try container.decodeIfPresent(UInt16.self, forKey: .calendarFeedPort)
+        webhookPort = try container.decodeIfPresent(UInt16.self, forKey: .webhookPort)
         daytonaComputers = try container.decodeIfPresent([DaytonaComputer].self, forKey: .daytonaComputers) ?? []
         onboardingCompleted = try container.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? true
+        pendingApprovals = try container.decodeIfPresent([PendingApprovalRecord].self, forKey: .pendingApprovals) ?? []
+        xAccount = try container.decodeIfPresent(XAccount.self, forKey: .xAccount)
     }
 
     /// First launch: the provider presets and a lead to talk to.
@@ -1187,7 +1287,8 @@ public struct AppState: Codable, Equatable, Sendable {
             model: first.defaultModel,
             symbol: "sparkles",
             tint: .sage,
-            look: .bloom
+            look: .bloom,
+            isPinned: true
         )
         // A first launch on a brain that only works in full access starts the Lead there.
         var state = AppState(providers: providers, agents: [lead], onboardingCompleted: false)
@@ -1302,10 +1403,24 @@ public struct AppState: Codable, Equatable, Sendable {
         for agent in state.agents where state.readUpTo[agent.id] == nil {
             state.readUpTo[agent.id] = Date()
         }
-        // Nothing is running at launch: whatever was waiting or running was cut off by quitting.
+        // A card that waited for the person is not an interrupted step: its saved call can be
+        // answered on this launch (ADR 0064). A queued yes has not started yet either.
+        let knownAgents = Set(state.agents.map(\.id))
+        var seen = Set<UUID>()
+        state.pendingApprovals = state.pendingApprovals.filter { record in
+            guard knownAgents.contains(record.agentID),
+                  let card = state.conversation(for: record.agentID).messages.first(where: { $0.id == record.id }),
+                  card.activity?.status == (record.queuedAt == nil ? .waiting : .running)
+            else { return false }
+            return seen.insert(record.id).inserted
+        }
+        let pendingApprovalIDs = Set(state.pendingApprovals.map(\.id))
         for index in state.conversations.indices {
             for row in state.conversations[index].messages.indices
             where [.waiting, .running].contains(state.conversations[index].messages[row].activity?.status) {
+                if pendingApprovalIDs.contains(state.conversations[index].messages[row].id) {
+                    continue
+                }
                 // A step that was running may already have done its work; the next answer is told (ADR 0055).
                 if let activity = state.conversations[index].messages[row].activity, activity.status == .running {
                     state.conversations[index].cutOff = (state.conversations[index].cutOff ?? [])

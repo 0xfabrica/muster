@@ -94,9 +94,8 @@ public struct RoomEditor: View {
 
             HStack(spacing: 8) {
                 if model.room(room.id) != nil {
-                    Button("Delete Room", role: .destructive) {
-                        model.deleteRoom(room.id)
-                        dismiss()
+                    Button("Delete Room…", role: .destructive) {
+                        Removal.room(room, from: model) { dismiss() }.ask()
                     }
                     .buttonStyle(SecondaryButtonStyle())
                 }

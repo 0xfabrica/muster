@@ -155,7 +155,7 @@ private struct GoogleAccountSection: View {
                     .disabled(signingIn || !clientReady)
                 }
                 if !isOnly {
-                    Button("Remove") { model.removeGoogleAccount(account.id) }
+                    Button("Remove…") { Removal.googleAccount(account, from: model).ask() }
                         .buttonStyle(SecondaryButtonStyle())
                         .help("Sign this account out and forget it. Teammates that read it go back to the first.")
                 }
@@ -213,7 +213,7 @@ private struct GoogleAccountSection: View {
                     HStack(spacing: 5) { ProgressView().controlSize(.mini); Text("Asking Google…") }
                         .foregroundStyle(Theme.secondary)
                 } else if chosen, signedIn {
-                    Button("Grant access", action: signIn).buttonStyle(.pill)
+                    Button("Grant Access", action: signIn).buttonStyle(.pill)
                 } else if chosen {
                     Text("After sign-in").foregroundStyle(Theme.tertiary)
                 }

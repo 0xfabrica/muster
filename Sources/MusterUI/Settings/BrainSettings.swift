@@ -9,6 +9,9 @@ struct BrainSettings: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 ChatGPTPlanSection()
+                #if MUSTER_PERSONAL_CLI_BRAINS
+                GeminiPlanSection()
+                #endif
                 LocalBrainsSection()
                 SettingsLabeledGroup("API keys", detail: "Keys stay in your Mac's Keychain and only go to the provider they belong to.") {
                     let keyed = model.providers.filter { $0.requiresKey }
@@ -35,6 +38,10 @@ private struct LocalBrainsSection: View {
     @State private var notes: [LocalBrain: String] = [:]
     private let locator = LocalBrainLocator()
 
+    private var brains: [LocalBrain] {
+        LocalBrain.enabledCases.filter { $0 != .gemini }
+    }
+
     private var sectionDetail: String {
         #if MUSTER_PERSONAL_CLI_BRAINS
         return "Use your Claude Code, Codex (ChatGPT), or OpenCode sign-in with no API key. Claude Code works in projects with full access; OpenCode follows its active free catalog."
@@ -48,8 +55,8 @@ private struct LocalBrainsSection: View {
             "On this Mac",
             detail: sectionDetail
         ) {
-            ForEach(LocalBrain.enabledCases, id: \.self) { brain in
-                if brain != LocalBrain.enabledCases.first { SettingsHairline() }
+            ForEach(brains, id: \.self) { brain in
+                if brain != brains.first { SettingsHairline() }
                 let teammates = model.agents.filter { $0.providerID == brain.providerID }
                 HStack(spacing: 12) {
                     BrainMarkTile(brand: brand(for: brain), fallback: brain.name)
@@ -119,6 +126,7 @@ private struct LocalBrainsSection: View {
         case .claudeCode: "claude"
         case .openCode: "opencode"
         case .codex: "openai"
+        case .gemini: "gemini"
         }
     }
 
@@ -132,6 +140,7 @@ private struct LocalBrainsSection: View {
         case .claudeCode: "Uses your Claude plan · full access in project folders"
         case .openCode: "Follows active free models automatically · or pick any model"
         case .codex: "Local Codex CLI · same ChatGPT plan, runs codex on your Mac with its own tools"
+        case .gemini: "Uses your Google AI plan through the Antigravity CLI on this Mac"
         }
     }
 
@@ -146,7 +155,7 @@ private struct LocalBrainsSection: View {
         let who = teammateCount == 0 ? "" : teammateCount == 1 ? " · 1 teammate" : " · \(teammateCount) teammates"
         guard let have = installed[brain] else {
             return locator.executable(for: brain) == nil
-                ? "Not installed · npm i -g \(brain.package)"
+                ? "Not installed · \(brain.installHint)"
                 : "Installed; its version did not answer"
         }
         if hasUpdate(brain), let newest = latest[brain] { return "Update available: \(have) → \(newest)" + who }
@@ -155,11 +164,11 @@ private struct LocalBrainsSection: View {
     }
 
     private func check() async {
-        for brain in LocalBrain.enabledCases {
+        for brain in brains {
             installed[brain] = await locator.version(of: brain)
         }
         checked = true
-        for brain in LocalBrain.enabledCases where installed[brain] != nil {
+        for brain in brains where installed[brain] != nil {
             latest[brain] = await LocalBrainLocator.latestVersion(of: brain, fetch: LocalBrainLocator.urlSession)
         }
     }
@@ -230,13 +239,13 @@ private struct ChatGPTPlanSection: View {
                     }
                     .buttonStyle(SecondaryButtonStyle())
                 } else if model.isChatGPTSignedIn {
-                    Button("Sign out") {
+                    Button("Sign Out") {
                         problem = nil
                         model.signOutOfChatGPT()
                     }
                     .buttonStyle(SecondaryButtonStyle())
                 } else {
-                    Button("Sign in") { startSignIn() }
+                    Button("Sign In") { startSignIn() }
                         .buttonStyle(PrimaryButtonStyle())
                 }
             }
@@ -274,6 +283,118 @@ private struct ChatGPTPlanSection: View {
             let failure = await model.signInToChatGPT(open: { NSWorkspace.shared.open($0) })
             signingIn = nil
             problem = failure
+            if failure == nil { NSApp.activate() }
+        }
+    }
+}
+
+/// The person's Google AI plan, through Google's own Antigravity CLI sign-in. The CLI owns the
+/// session; Muster only reads who is connected and asks it to open the browser login.
+private struct GeminiPlanSection: View {
+    @Environment(AppModel.self) private var model
+    @State private var status: GeminiLoginStatus?
+    @State private var problem: String?
+    @State private var signingIn = false
+
+    private let providerID = LocalBrain.gemini.providerID
+
+    private var teammates: [Agent] {
+        model.agents.filter { $0.providerID == providerID }
+    }
+
+    var body: some View {
+        SettingsLabeledGroup(
+            "Gemini plan",
+            detail: "Use your Google AI plan through the Antigravity CLI's Google sign-in. The CLI keeps the session; Muster stores no tokens. It works with Muster's tools and your connectors, asking first as always; with full access in a project it uses its own."
+        ) {
+            HStack(spacing: 12) {
+                BrainMarkTile(brand: "gemini", fallback: "Gemini")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(Theme.settingTitle)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if signingIn || status == nil {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Circle()
+                                .fill(statusTint)
+                                .frame(width: 6, height: 6)
+                        }
+                        Text(statusLine)
+                            .lineLimit(2)
+                    }
+                    .font(Theme.rowDetail)
+                    .foregroundStyle(problem != nil ? Theme.danger : tint)
+                }
+                Spacer(minLength: 8)
+                if !teammates.isEmpty {
+                    HStack(spacing: -4) {
+                        ForEach(teammates.prefix(4)) { agent in
+                            AgentAvatar(agent: agent, size: 18, gaze: .zero)
+                        }
+                    }
+                }
+                if signingIn {
+                    ProgressView().controlSize(.small)
+                } else if let status, status.installed, !status.signedIn {
+                    Button("Sign In") { startSignIn() }
+                        .buttonStyle(PrimaryButtonStyle())
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .task { await refresh() }
+    }
+
+    private var title: String {
+        if let status, status.signedIn, let email = status.email { return email }
+        return "Gemini plan"
+    }
+
+    private var tint: Color {
+        if problem != nil { return Theme.danger }
+        return status?.signedIn == true ? Theme.tint(.sage) : Theme.secondary
+    }
+
+    private var statusTint: Color {
+        if problem != nil { return Theme.danger }
+        return status?.signedIn == true ? Theme.tint(.sage) : Theme.tertiary
+    }
+
+    private var statusLine: String {
+        if signingIn { return "Waiting for Google in your browser…" }
+        if let problem { return problem }
+        guard let status else { return "Checking…" }
+        let users = teammates.count
+        let who = users == 0 ? "" : users == 1 ? " · 1 teammate" : " · \(users) teammates"
+        guard status.installed else {
+            return "Not installed · \(LocalBrain.gemini.installHint)"
+        }
+        guard status.signedIn else { return "Not signed in" + who }
+        let count = model.offeredModels[providerID]?.count ?? 0
+        let models = count > 0 ? " · \(count) \(count == 1 ? "model" : "models")" : ""
+        return "Connected" + models + who
+    }
+
+    private func refresh() async {
+        let next = await model.geminiLoginStatus()
+        status = next
+        if next.signedIn {
+            await model.loadModels(for: providerID)
+        }
+    }
+
+    private func startSignIn() {
+        problem = nil
+        signingIn = true
+        Task {
+            let failure = await model.signInToGeminiPlan()
+            signingIn = false
+            problem = failure
+            await refresh()
             if failure == nil { NSApp.activate() }
         }
     }
@@ -395,10 +516,12 @@ private struct ProviderSection: View {
                             }
                         }
                         if hasKey {
-                            Button("Remove key", role: .destructive) {
-                                key = ""
-                                try? model.setAPIKey("", for: provider.id)
-                                status = .unknown
+                            Button("Remove Key…", role: .destructive) {
+                                Removal.key(for: provider.name) {
+                                    key = ""
+                                    try? model.setAPIKey("", for: provider.id)
+                                    status = .unknown
+                                }.ask()
                             }
                             .buttonStyle(.quiet)
                         }

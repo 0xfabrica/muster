@@ -103,15 +103,15 @@ struct BrainSwitchNotice: View {
                         .foregroundStyle(emphasized ? Theme.tint(.amber) : Theme.secondary)
                         .padding(.top, 2)
                     Text(emphasized
-                        ? "Changing brains drops prompt cache — this teammate will re-read ~\(approx) tokens (\(turnsLabel) in \(place)) uncached on its next reply."
-                        : "Switching brains drops prompt cache — the new model re-reads ~\(approx) tokens (\(turnsLabel) in \(place)) uncached on its next reply."
+                        ? "The new brain re-reads \(place) on its next reply: ~\(approx) tokens, \(turnsLabel), at full price."
+                        : "Another brain would re-read \(place) on its next reply: ~\(approx) tokens, \(turnsLabel), at full price."
                     )
                     .font(Theme.rowDetail)
                     .foregroundStyle(emphasized ? Theme.text : Theme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 if impact.canCompact, let onCompact {
-                    Button("Compact first (0 tokens)", action: onCompact)
+                    Button("Compact First", action: onCompact)
                         .buttonStyle(TextLinkStyle(color: Theme.secondary))
                         .padding(.leading, 20)
                 }
@@ -128,5 +128,72 @@ struct BrainSwitchNotice: View {
                     .strokeBorder(emphasized ? Theme.tint(.amber).opacity(0.32) : Theme.hairline, lineWidth: 1)
             )
         }
+    }
+}
+
+/// What switching brains costs, as a few quiet words beside the Brain heading. The whole story and
+/// Compact open in a popover, so the group under it never grows or moves.
+struct BrainSwitchTip: View {
+    @Environment(AppModel.self) private var model
+    let agentID: UUID
+    /// In amber once the person has picked another brain.
+    var emphasized = false
+    @State private var impact: BrainSwitchImpact?
+    @State private var shows = false
+    @State private var hovering = false
+
+    var body: some View {
+        // A stack rather than a Group: the measuring below has to start while there is nothing to show.
+        HStack(spacing: 0) {
+            if let impact, impact.isSignificant {
+                let approx = UsageSettings.short(impact.tokens)
+                Button { shows = true } label: {
+                    HStack(spacing: 4) {
+                        Text("~\(approx) tokens to switch")
+                            .font(Theme.caption)
+                            .lineLimit(1)
+                        Image(systemName: "info.circle").font(Theme.Glyph.info)
+                    }
+                    .foregroundStyle(emphasized ? Theme.tint(.amber) : hovering ? Theme.text : Theme.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .onHover { hovering = $0 }
+                .animation(Theme.quick, value: hovering)
+                .clickable()
+                .help("What switching brains costs")
+                .popover(isPresented: $shows, arrowEdge: .bottom) { explanation(impact, approx: approx) }
+            }
+        }
+        // Measuring reads the whole conversation: once per message, not with every redraw.
+        .task(id: "\(agentID)-\(model.messages(for: agentID).count)") {
+            impact = model.brainSwitchImpact(for: agentID)
+        }
+    }
+
+    private func explanation(_ impact: BrainSwitchImpact, approx: String) -> some View {
+        let count = impact.messageCount == 1 ? "1 message" : "\(impact.messageCount) messages"
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Switching brains")
+                .font(Theme.rowTitle)
+                .foregroundStyle(Theme.text)
+            Text("Another brain starts without this \(impact.isRoom ? "room" : "conversation")'s prompt cache, so its next reply re-reads about \(approx) tokens (\(count)) at full price.")
+                .font(Theme.rowDetail)
+                .foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if impact.canCompact, !impact.isRoom {
+                Text("Compacting first makes that smaller, and spends no tokens.")
+                    .font(Theme.rowDetail)
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Compact Now") {
+                    model.compactNow(agentID)
+                    shows = false
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
+        }
+        .padding(14)
+        .frame(width: Theme.tipWidth, alignment: .leading)
     }
 }

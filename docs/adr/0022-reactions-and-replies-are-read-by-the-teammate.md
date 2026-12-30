@@ -19,4 +19,6 @@ still wins, and the room's turn limits (ADR 0005) are unchanged.
 
 **Quiet activities fold.** Three or more in a row that only look or note something down become one
 line with a sentence and a count. Anything that asks, edits, reaches out or failed stays a card,
-so nothing that needs the person is ever folded away.
+so nothing that needs the person is ever folded away. Finished commands, page reads and connector calls
+fold too; a new routine does not, since it is news. A connector call that failed and then worked before
+the person wrote again folds with its retry, and the line says how many were retried.

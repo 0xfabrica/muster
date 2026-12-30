@@ -4,11 +4,12 @@ import Foundation
 /// with the person's own account. Muster starts it in its documented headless mode, in an empty
 /// folder, with every tool of its own switched off, so the teammate only chats (ADR 0034).
 public enum LocalBrain: String, CaseIterable, Sendable {
-    case claudeCode, openCode, codex
+    case claudeCode, openCode, codex, gemini
 
     /// Local CLI brains exposed in this build. Public builds include only open-source CLIs
-    /// (`OpenCode`). Consumer-plan CLIs (`Claude Code`, `Codex`) require opting in at build time
-    /// via `-DMUSTER_PERSONAL_CLI_BRAINS` for personal local builds (ADR 0034).
+    /// (`OpenCode`). Consumer-plan CLIs (`Claude Code`, `Codex`, and `Gemini plan` through the
+    /// Antigravity CLI) require opting in at build time via `-DMUSTER_PERSONAL_CLI_BRAINS` for
+    /// personal local builds (ADR 0034, ADR 0070).
     public static var enabledCases: [LocalBrain] {
         #if MUSTER_PERSONAL_CLI_BRAINS
         return Self.allCases
@@ -24,6 +25,7 @@ public enum LocalBrain: String, CaseIterable, Sendable {
         case .claudeCode: UUID(uuidString: "5C1A0DE0-0C1A-4B7E-9F2A-61D3C0DE5A01")!
         case .openCode: UUID(uuidString: "0BE7C0DE-7A3B-4C55-8E10-2F9D0C0E5A02")!
         case .codex: UUID(uuidString: "C0DE0C0D-E5A0-4B3E-9D21-7F4A0C0E5A03")!
+        case .gemini: UUID(uuidString: "6E41E1C0-4D00-4A0B-9E7A-7C0F1E2D5A04")!
         }
     }
 
@@ -32,6 +34,7 @@ public enum LocalBrain: String, CaseIterable, Sendable {
         case .claudeCode: "Claude Code"
         case .openCode: "OpenCode"
         case .codex: "Codex"
+        case .gemini: "Gemini plan"
         }
     }
 
@@ -41,6 +44,7 @@ public enum LocalBrain: String, CaseIterable, Sendable {
         case .claudeCode: "claude"
         case .openCode: "opencode"
         case .codex: "codex"
+        case .gemini: "agy"
         }
     }
 
@@ -50,7 +54,15 @@ public enum LocalBrain: String, CaseIterable, Sendable {
         case .claudeCode: "@anthropic-ai/claude-code"
         case .openCode: "opencode-ai"
         case .codex: "@openai/codex"
+        // Antigravity updates itself from antigravity.google; it is not an npm package.
+        case .gemini: ""
         }
+    }
+
+    /// How the person installs this tool when it is missing. Its own site when there is no npm
+    /// package to name.
+    public var installHint: String {
+        package.isEmpty ? "antigravity.google/docs/install" : "npm i -g \(package)"
     }
 
     /// What it runs to update itself.
@@ -59,15 +71,18 @@ public enum LocalBrain: String, CaseIterable, Sendable {
         case .claudeCode: ["update"]
         case .openCode: ["upgrade"]
         case .codex: ["update"]
+        case .gemini: ["update"]
         }
     }
 
     public var defaultModel: String {
         switch self {
-        case .claudeCode: "claude-sonnet-5-5"
+        case .claudeCode: "claude-sonnet-5-6"
         case .openCode: Self.openCodeAutoFreeModel
         // Empty until ~/.codex/config.toml or models_cache.json supplies the account's exact model.
         case .codex: ""
+        // Empty until `agy models` supplies the signed-in account's catalog, or let agy choose.
+        case .gemini: ""
         }
     }
 
@@ -77,6 +92,8 @@ public enum LocalBrain: String, CaseIterable, Sendable {
     /// Exact Claude Code model IDs used as fallback when ~/.claude/cache/model-catalog is absent.
     /// Every entry is an explicit version so the UI never hides which Opus/Sonnet/Fable/Haiku runs.
     public static let claudeCodeFallbackModels: [String] = [
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
         "claude-opus-5-5",
         "claude-sonnet-5-5",
         "claude-fable-5-2",
@@ -98,6 +115,7 @@ public enum LocalBrain: String, CaseIterable, Sendable {
         case .claudeCode: Self.claudeCodeFallbackModels
         case .openCode: [Self.openCodeAutoFreeModel]
         case .codex: []
+        case .gemini: []
         }
     }
 
@@ -273,6 +291,43 @@ public enum LocalBrain: String, CaseIterable, Sendable {
         }.map(\.id)
     }
 
+    /// Model slugs from `agy models`, one `<slug>  <display name>` per line. Status and sign-in
+    /// lines are skipped; an older CLI prints the catalog without a heading, a newer one includes
+    /// one. The model id is the first word, so display names with spaces do not change it.
+    public static func geminiModels(in output: String) -> [String] {
+        var models: [String] = []
+        var seen = Set<String>()
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let lower = line.lowercased()
+            guard !["fetching", "error", "please", "available", "warning", "failed", "not "].contains(where: lower.hasPrefix)
+            else { continue }
+            guard let first = line.split(whereSeparator: \.isWhitespace).first else { continue }
+            let slug = String(first)
+            guard slug.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." }),
+                  slug.contains(where: \.isNumber)
+                    || slug.hasPrefix("gemini-") || slug.hasPrefix("claude-") || slug.hasPrefix("gpt-"),
+                  seen.insert(slug).inserted
+            else { continue }
+            models.append(slug)
+        }
+        return models
+    }
+
+    /// The account line from `agy login --status`: "Signed in as name@example.com (Google
+    /// OAuth)." The address is only for showing who is connected; Muster stores no token.
+    public static func geminiEmail(in output: String) -> String? {
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let start = line.range(of: "Signed in as ") else { continue }
+            let rest = line[start.upperBound...].trimmingCharacters(in: .whitespaces)
+            let email = rest.firstIndex(of: "(").map { rest[..<$0].trimmingCharacters(in: .whitespaces) } ?? rest
+            if !email.isEmpty { return String(email) }
+        }
+        return nil
+    }
+
     /// Anthropic's terms keep a Claude subscription to Anthropic's own apps; this is for the
     /// person on their own Mac, never for a build that goes to anyone else.
     public var personalUseOnly: Bool { self == .claudeCode }
@@ -280,6 +335,10 @@ public enum LocalBrain: String, CaseIterable, Sendable {
     /// Claude Code only runs with the teammate in full access: that is the one way the plan can
     /// read, edit and run in the project from Muster (ADR 0034). Approvals need the API instead.
     public var requiresFullAccess: Bool { self == .claudeCode }
+
+    /// Whether Muster's own tools reach it when it is not working with its own (ADR 0070). The
+    /// others only talk there.
+    public var takesMusterTools: Bool { self == .gemini }
 
     public init?(providerID: UUID) {
         guard let brain = Self.allCases.first(where: { $0.providerID == providerID }) else { return nil }
@@ -382,6 +441,21 @@ public enum LocalBrain: String, CaseIterable, Sendable {
             arguments += files.flatMap { ["-i", $0.path] }
             let message = system.map { $0.isEmpty ? prompt : "Your instructions:\n\($0)\n\n---\n\n\(prompt)" } ?? prompt
             return arguments + ["--", message]
+        case .gemini:
+            // Headless JSON mode is the public interface of Google's Antigravity CLI. Chat turns
+            // deny every documented tool namespace for this one run (deny beats any user allow
+            // rule), so the teammate talks and Muster's own fenced tools remain the only ones.
+            var arguments = ["--output-format", "stream-json", "--disable-slash-commands"]
+            if access == .chat {
+                arguments += ["--settings", Self.geminiChatSettings]
+            } else {
+                arguments += ["--dangerously-skip-permissions"]
+            }
+            if !model.isEmpty { arguments += ["--model", model] }
+            let message = system.map { $0.isEmpty ? prompt : "Your instructions:\n\($0)\n\n---\n\n\(prompt)" } ?? prompt
+            // A prompt beginning with `-` would otherwise be parsed as an agy CLI flag.
+            let safeMessage = message.hasPrefix("-") ? "\n" + message : message
+            return arguments + ["-p", safeMessage]
         }
     }
 
@@ -433,6 +507,12 @@ public enum LocalBrain: String, CaseIterable, Sendable {
     }
     """#
 
+    /// All tool namespaces Antigravity CLI documents, denied for a chat-only turn. Its global
+    /// settings may allow some of these; a deny rule always wins.
+    static let geminiChatSettings = #"""
+    {"permissions":{"deny":["read_file(*)","write_file(*)","read_url(*)","execute_url(*)","command(*)","mcp(*)"]}}
+    """#
+
     public var readsPromptFromStandardInput: Bool { self == .claudeCode }
 
     /// What goes in on standard input: the prompt, or with pictures one user message in Claude
@@ -463,7 +543,9 @@ public enum LocalBrain: String, CaseIterable, Sendable {
     public func parse(_ line: String) -> Line {
         guard let data = line.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = object["type"] as? String
+              // Claude Code, OpenCode and Codex name the field `type`; Antigravity names it
+              // `event`. Both carry one string that selects the shape below.
+              let type = (object["type"] as? String) ?? (object["event"] as? String)
         else { return .ignore }
         switch self {
         case .claudeCode:
@@ -551,12 +633,44 @@ public enum LocalBrain: String, CaseIterable, Sendable {
                 return .failure("Codex: " + (said ?? (raw.isEmpty ? "it stopped with an error." : raw)))
             }
             return .ignore
+        case .gemini:
+            // Antigravity's stream: partial words arrive in agent_response step updates; the
+            // terminal result carries the whole answer and its status.
+            if type == "step_update", let update = object["step_update"] as? [String: Any] {
+                if update["step_type"] as? String == "agent_response",
+                   let text = update["text_delta"] as? String {
+                    return .text(text)
+                }
+                if update["step_type"] as? String == "tool",
+                   update["state"] as? String == "DONE",
+                   let name = update["tool_name"] as? String, !name.isEmpty {
+                    let info = update["tool_info"] as? [String: Any]
+                    let input = info?["parameters"] as? [String: Any]
+                    return .tool(name: name, detail: Self.toolDetail(from: input))
+                }
+                return .ignore
+            }
+            if type == "result", let result = object["result"] as? [String: Any] {
+                let status = (result["status"] as? String ?? "").uppercased()
+                if status == "SUCCESS" { return .final(result["response"] as? String ?? "") }
+                let reason = (result["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return .failure(Self.geminiFailure(reason, status: status))
+            }
+            return .ignore
         }
+    }
+
+    private static func geminiFailure(_ reason: String, status: String) -> String {
+        let lower = reason.lowercased()
+        if lower.contains("authentication required") || lower.contains("not logged") || lower.contains("sign in") {
+            return "Gemini plan: sign in to Antigravity CLI in Terminal with your Google account, then try again."
+        }
+        return "Gemini plan: " + (reason.isEmpty ? "Antigravity stopped with \(status.lowercased())." : reason)
     }
 
     private static func toolDetail(from input: [String: Any]?) -> String {
         guard let input else { return "" }
-        for key in ["file_path", "filePath", "path", "command", "pattern", "glob", "url", "query"] {
+        for key in ["file_path", "filePath", "path", "CommandLine", "command", "pattern", "glob", "url", "query"] {
             if let value = input[key] as? String, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return value.trimmingCharacters(in: .whitespacesAndNewlines)
             }
@@ -583,8 +697,9 @@ public enum LocalBrain: String, CaseIterable, Sendable {
             switch turn.role {
             case .system: return nil
             case .tool: return (.user, "Tool result: \(turn.content ?? "")")
-            case .assistant where !turn.toolCalls.isEmpty && (turn.content ?? "").isEmpty:
-                return (.assistant, "Asked to use " + turn.toolCalls.map(\.name).joined(separator: ", ") + ".")
+            case .assistant where !turn.toolCalls.isEmpty:
+                let asked = "Asked to use " + turn.toolCalls.map { "\($0.name) \($0.arguments)" }.joined(separator: ", ") + "."
+                return (.assistant, [turn.content ?? "", asked].filter { !$0.isEmpty }.joined(separator: "\n"))
             default:
                 guard let text = turn.content, !text.isEmpty else { return nil }
                 return (turn.role, text)
@@ -593,7 +708,14 @@ public enum LocalBrain: String, CaseIterable, Sendable {
         let instructions = system.isEmpty ? nil : system.joined(separator: "\n\n")
         guard let last = lines.last else { return (instructions, "") }
         guard lines.count > 1 else { return (instructions, last.text) }
-        let transcript = lines.dropLast().map { ($0.role == .assistant ? "You: " : "Them: ") + $0.text }.joined(separator: "\n\n")
+        func written(_ lines: some Sequence<(role: Role, text: String)>) -> String {
+            lines.map { ($0.role == .assistant ? "You: " : "Them: ") + $0.text }.joined(separator: "\n\n")
+        }
+        // Mid-task: the last thing said is a tool's output, not a message to answer.
+        if turns.last?.role == .tool {
+            return (instructions, "The conversation so far:\n\n\(written(lines))\n\n---\n\nCarry on from the last tool result. Do not repeat steps that are already done.")
+        }
+        let transcript = written(lines.dropLast())
         return (instructions, "The conversation so far:\n\n\(transcript)\n\n---\n\nAnswer this, the latest message:\n\n\(last.text)")
     }
 }
@@ -633,6 +755,7 @@ public struct LocalBrainLocator: Sendable {
     /// The newest published version, from the npm registry. Read-only; nothing about the person
     /// is sent.
     public static func latestVersion(of brain: LocalBrain, fetch: @Sendable (URLRequest) async throws -> Data) async -> String? {
+        guard !brain.package.isEmpty else { return nil } // Antigravity updates itself from its own installer.
         let name = brain.package.replacingOccurrences(of: "/", with: "%2F")
         guard let url = URL(string: "https://registry.npmjs.org/\(name)/latest"),
               let data = try? await fetch(URLRequest(url: url)),
@@ -646,6 +769,55 @@ public struct LocalBrainLocator: Sendable {
         guard let url = executable(for: brain) else { return "\(brain.name) isn't installed." }
         let output = (try? await LocalBrainRun.output(url, brain.updateArguments, folders: folders)) ?? ""
         return output.split(separator: "\n").last.map { String($0).trimmingCharacters(in: .whitespaces) } ?? "Done."
+    }
+
+    /// Who is signed in to Antigravity CLI, if anyone. Newer CLIs have `login --status`; an
+    /// older one rejects that word, so asking its model catalog is the fallback.
+    public func geminiLoginStatus() async -> GeminiLoginStatus {
+        guard let executable = executable(for: .gemini) else { return GeminiLoginStatus() }
+        let probe = try? await LocalBrainRun.result(
+            executable, ["login", "--status"], folders: folders,
+            environment: LocalBrain.gemini.environment, directory: FileManager.default.temporaryDirectory
+        )
+        if let probe, probe.status == 0 {
+            return GeminiLoginStatus(
+                installed: true, signedIn: true, email: LocalBrain.geminiEmail(in: probe.text)
+            )
+        }
+        if let probe, probe.status != 0, !probe.text.lowercased().contains("unexpected argument") {
+            return GeminiLoginStatus(installed: true)
+        }
+        let provider = LocalBrainProvider(
+            brain: .gemini, locator: self, directory: FileManager.default.temporaryDirectory
+        )
+        let listed = (try? await provider.models()) ?? []
+        return GeminiLoginStatus(installed: true, signedIn: !listed.isEmpty)
+    }
+
+    /// Starts Antigravity CLI's own Google login in the browser. Returns what went wrong, or nil
+    /// once it finished. Muster never receives or stores the OAuth tokens.
+    public func signInToGemini() async -> String? {
+        guard let executable = executable(for: .gemini) else {
+            return "\(LocalBrain.gemini.name) needs the Antigravity CLI installed first."
+        }
+        do {
+            let result = try await LocalBrainRun.result(
+                executable, ["login"], folders: folders,
+                environment: LocalBrain.gemini.environment, directory: FileManager.default.temporaryDirectory
+            )
+            guard result.status == 0 else {
+                let last = result.text.split(separator: "\n")
+                    .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .last(where: { !$0.isEmpty })
+                if let last, last.localizedCaseInsensitiveContains("unexpected argument") {
+                    return "Update Antigravity CLI before signing in from Muster, then try again."
+                }
+                return last.map { "Google sign-in did not finish: \($0)" } ?? "Google sign-in did not finish."
+            }
+            return nil
+        } catch {
+            return "Google sign-in did not start: \(error.localizedDescription)"
+        }
     }
 
     public static func urlSession(_ request: URLRequest) async throws -> Data {
@@ -693,6 +865,11 @@ public struct BrainUpdate: Identifiable, Equatable, Sendable {
 
 /// Running one of the tools as a child process.
 enum LocalBrainRun {
+    struct Result: Sendable {
+        var text: String
+        var status: Int32
+    }
+
     static func environment(adding extra: [String: String], folders: [URL]) -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         let path = folders.map(\.path) + (environment["PATH"]?.split(separator: ":").map(String.init) ?? [])
@@ -706,6 +883,16 @@ enum LocalBrainRun {
         _ executable: URL, _ arguments: [String], folders: [URL],
         environment extra: [String: String] = [:], directory: URL? = nil
     ) async throws -> String {
+        try await result(
+            executable, arguments, folders: folders, environment: extra, directory: directory
+        ).text
+    }
+
+    /// The same run, also reporting its exit status.
+    static func result(
+        _ executable: URL, _ arguments: [String], folders: [URL],
+        environment extra: [String: String] = [:], directory: URL? = nil
+    ) async throws -> Result {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = executable
@@ -727,8 +914,10 @@ enum LocalBrainRun {
                     collected.append(data)
                 }
             }
-            process.terminationHandler = { _ in
-                reading.async { continuation.resume(returning: collected.text) }
+            process.terminationHandler = { process in
+                reading.async {
+                    continuation.resume(returning: Result(text: collected.text, status: process.terminationStatus))
+                }
             }
             do {
                 try process.run()
@@ -767,6 +956,20 @@ public enum LocalBrainError: Error, LocalizedError, Equatable {
     }
 }
 
+/// What Antigravity CLI says about its Google account, read for Settings. There is no Muster
+/// token: the CLI owns the session, and this is only its answer.
+public struct GeminiLoginStatus: Equatable, Sendable {
+    public var installed: Bool
+    public var signedIn: Bool
+    public var email: String?
+
+    public init(installed: Bool = false, signedIn: Bool = false, email: String? = nil) {
+        self.installed = installed
+        self.signedIn = signedIn
+        self.email = email
+    }
+}
+
 /// A teammate's brain that is one of the person's own tools. Each answer is one run of it.
 public struct LocalBrainProvider: ChatProvider {
     public let brain: LocalBrain
@@ -779,6 +982,8 @@ public struct LocalBrainProvider: ChatProvider {
     public let attachmentsDirectory: URL?
     /// Optional local loopback MCP bridge giving `.ownTools` turns access to Muster's crew tools.
     public let mcpBridge: MCPBridgeEndpoint?
+    /// Gemini plan's process across the tool rounds of one answer (ADR 0070).
+    private let toolSession: GeminiToolSession?
 
     public init(
         brain: LocalBrain, locator: LocalBrainLocator = LocalBrainLocator(), directory: URL,
@@ -791,6 +996,8 @@ public struct LocalBrainProvider: ChatProvider {
         self.access = access
         self.attachmentsDirectory = attachmentsDirectory
         self.mcpBridge = mcpBridge
+        toolSession = brain.takesMusterTools && access == .chat
+            ? GeminiToolSession(locator: locator, directory: directory) : nil
     }
 
     /// Lists exact versioned models from Claude Code's local catalog, Codex's local cache, or
@@ -810,11 +1017,23 @@ public struct LocalBrainProvider: ChatProvider {
                 environment: brain.environment, directory: FileManager.default.temporaryDirectory
             )
             return LocalBrain.currentFreeOpenCodeModels(in: output)
+        case .gemini:
+            guard let executable = locator.executable(for: brain) else {
+                throw LocalBrainError.notInstalled(brain.name)
+            }
+            let output = try await LocalBrainRun.output(
+                executable, ["models"], folders: locator.folders,
+                environment: brain.environment, directory: FileManager.default.temporaryDirectory
+            )
+            return LocalBrain.geminiModels(in: output)
         }
     }
 
     public func stream(model: String, turns: [ChatTurn], tools: [ToolSpec]) -> AsyncThrowingStream<StreamEvent, Error> {
-        AsyncThrowingStream { continuation in
+        if let toolSession, !tools.isEmpty {
+            return toolSession.stream(model: model, turns: turns, tools: tools)
+        }
+        return AsyncThrowingStream { continuation in
             guard let executable = locator.executable(for: brain) else {
                 continuation.finish(throwing: LocalBrainError.notInstalled(brain.name))
                 return

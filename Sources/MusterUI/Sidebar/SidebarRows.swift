@@ -6,8 +6,8 @@ import SwiftUI
 struct RoomRow: View, Equatable {
     let name: String
     let members: [Agent]
-    /// Who has the floor right now, if the room is talking.
-    let speaker: Agent?
+    /// Who is writing right now, if the room is talking.
+    let speakers: [Agent]
     /// The line under the name: who is writing, or the last message.
     let detail: String
     /// Unsent composer draft preview, shown when not selected and not actively speaking.
@@ -21,26 +21,28 @@ struct RoomRow: View, Equatable {
     @State private var hovering = false
 
     nonisolated static func == (lhs: RoomRow, rhs: RoomRow) -> Bool {
-        lhs.name == rhs.name && lhs.members == rhs.members && lhs.speaker == rhs.speaker && lhs.detail == rhs.detail
+        lhs.name == rhs.name && lhs.members == rhs.members && lhs.speakers == rhs.speakers && lhs.detail == rhs.detail
             && lhs.draftPreview == rhs.draftPreview && lhs.lastAt == rhs.lastAt && lhs.isSelected == rhs.isSelected
             && lhs.pill == rhs.pill && lhs.now == rhs.now
     }
 
     /// Who is writing, or who said the last thing and what.
-    static func detail(of room: Room, members: [Agent], speaker: Agent?) -> String {
-        if let speaker { return "\(speaker.name) is writing…" }
-        guard let last = room.messages.last else { return members.map(\.name).joined(separator: ", ") }
+    static func detail(of room: Room, members: [Agent], speakers: [Agent]) -> String {
+        if speakers.count > 1 { return "\(speakers.count) teammates are writing…" }
+        if let speaker = speakers.first { return "\(speaker.name) is writing…" }
+        // A saved memory or a line about the context is not something anyone said.
+        guard let last = room.messages.last(where: { $0.activity == nil && $0.contextNote == nil && !$0.isBlank }) else { return members.map(\.name).joined(separator: ", ") }
         let who = last.author.flatMap { id in members.first { $0.id == id }?.name } ?? "You"
         return "\(who): \(last.preview)"
     }
 
     var body: some View {
         HStack(spacing: 11) {
-            RoomAvatar(members: members, size: 42, speakerID: speaker?.id)
+            RoomAvatar(members: members, size: Theme.Conversation.avatar, speakerIDs: speakers.map(\.id))
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(name)
-                        .font(Theme.rowTitle)
+                        .font(Theme.Conversation.name)
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                     Spacer(minLength: 8)
@@ -48,28 +50,28 @@ struct RoomRow: View, Equatable {
                         .font(Theme.meta)
                         .foregroundStyle(Theme.tertiary)
                 }
-                if !isSelected, speaker == nil, let draftPreview {
+                if !isSelected, speakers.isEmpty, let draftPreview {
                     HStack(spacing: 4) {
                         Text("Draft:")
-                            .font(Theme.rowDetail.weight(.medium))
+                            .font(Theme.Conversation.detail.weight(.medium))
                             .foregroundStyle(Theme.tint(.amber))
                         Text(draftPreview)
-                            .font(Theme.rowDetail)
+                            .font(Theme.Conversation.detail)
                             .foregroundStyle(Theme.secondary)
                             .lineLimit(1)
                     }
                 } else {
                     Text(detail)
-                        .font(Theme.rowDetail)
-                        .foregroundStyle(speaker.map { Theme.tint($0.tint) } ?? Theme.secondary)
+                        .font(Theme.Conversation.detail)
+                        .foregroundStyle(speakers.count == 1 ? Theme.tint(speakers[0].tint) : Theme.secondary)
                         .lineLimit(1)
                 }
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(.vertical, Theme.Conversation.rowPadding)
         .background { RowBackground(selected: isSelected, hovering: hovering, pill: pill) }
-        .contentShape(RoundedRectangle(cornerRadius: Theme.rowRadius))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Conversation.rowRadius))
         .onHover { hovering = $0 }
         .animation(Theme.quick, value: hovering)
         .gazeBlock()
@@ -113,31 +115,20 @@ struct AgentRow: View {
         return "No messages yet"
     }
 
-    /// The name, and the job beside it as a small tag that gives way first when the row is narrow.
+    /// Clean, uncluttered teammate name in the sidebar (role stays in the row tooltip).
     private var name: some View {
-        HStack(spacing: 6) {
-            Text(agent.name)
-                .font(Theme.rowTitle)
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-                .layoutPriority(1)
-            if !agent.role.isEmpty {
-                Text(agent.role)
-                    .font(Theme.tag)
-                    .foregroundStyle(Theme.tertiary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(Theme.hover, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            }
-        }
+        Text(agent.name)
+            .font(Theme.Conversation.name)
+            .foregroundStyle(Theme.text)
+            .lineLimit(1)
+            .layoutPriority(1)
     }
 
     var body: some View {
         HStack(spacing: 11) {
             AgentAvatar(
                 agent: agent,
-                size: 42,
+                size: Theme.Conversation.avatar,
                 mood: needsAttention ? .idle : isWorking ? .working : last?.isError == true ? .worried : pleased ? .happy : .idle,
                 // Waiting: looks up at you.
                 gaze: needsAttention ? CGPoint(x: 0, y: -0.8) : nil
@@ -182,31 +173,32 @@ struct AgentRow: View {
                 if !isSelected, !needsAttention, !isWorking, let draftPreview {
                     HStack(spacing: 4) {
                         Text("Draft:")
-                            .font(Theme.rowDetail.weight(.medium))
+                            .font(Theme.Conversation.detail.weight(.medium))
                             .foregroundStyle(Theme.tint(.amber))
                         Text(draftPreview)
-                            .font(Theme.rowDetail)
+                            .font(Theme.Conversation.detail)
                             .foregroundStyle(Theme.secondary)
                             .lineLimit(1)
                     }
                 } else if isWorking && !needsAttention {
                     ShimmerText(text: "Working…")
-                        .frame(height: 15, alignment: .leading)
+                        .frame(height: Theme.Conversation.previewHeight, alignment: .leading)
                 } else {
                     Text(detail)
-                        .font(Theme.rowDetail)
+                        .font(Theme.Conversation.detail)
                         .foregroundStyle(needsAttention ? Theme.tint(.amber) : Theme.secondary)
                         .lineLimit(1)
                 }
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(.vertical, Theme.Conversation.rowPadding)
         .background { RowBackground(selected: isSelected, hovering: hovering, pill: pill) }
-        .contentShape(RoundedRectangle(cornerRadius: Theme.rowRadius))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Conversation.rowRadius))
         .onHover { hovering = $0 }
         .animation(Theme.quick, value: hovering)
         .gazeBlock()
+        .help(agent.role.isEmpty ? agent.name : "\(agent.name) · \(agent.role)")
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }

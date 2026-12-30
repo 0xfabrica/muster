@@ -26,3 +26,7 @@ working teammate 0%, a thinking one 1.7% (its seconds tick once a second).
 `repeatForever`. One-shot transitions (a fade, a spring when something appears) stay SwiftUI's:
 they end. Pictures of the window (MusterSnapshot) do not show layers that Core Animation moves,
 so snapshots draw faces with the same code instead (`MusterDrawnFaces`); benches keep them live.
+
+**The field of dots (2026-12-22).** The light behind the first launch is 72 small pictures made once, off
+the main actor, and played as a discrete animation of a layer's contents. Measured on screen: 0.1% of a
+core. Everywhere else the field is one still picture, and with Reduce Motion so is this one.

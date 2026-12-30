@@ -36,6 +36,13 @@ extension AppModel {
         save()
     }
 
+    /// Only change the switch. A run or webhook edit may have updated the routine since it was drawn.
+    public func setRoutineEnabled(_ enabled: Bool, for id: UUID) {
+        guard var current = routine(id), current.enabled != enabled else { return }
+        current.enabled = enabled
+        updateRoutine(current)
+    }
+
     /// Saves edits. A new schedule, or switching it back on, counts from now.
     public func updateRoutine(_ routine: Routine) {
         guard let index = rest.routines.firstIndex(where: { $0.id == routine.id }) else { return }
@@ -49,7 +56,9 @@ extension AppModel {
     }
 
     public func deleteRoutine(_ id: UUID) {
+        if let routine = rest.routines.first(where: { $0.id == id }) { forgetWebhook(of: routine) }
         state.routines.removeAll { $0.id == id }
+        stopRoutineWebhooksIfUnused()
         save()
     }
 
@@ -82,6 +91,8 @@ extension AppModel {
                 _ = self?.runDueBeats()
             }
         }
+        // Lets macOS wake Muster along with something else instead of on its own.
+        scheduler?.tolerance = 5
     }
 
     /// The teammate sets itself to return to something: a deploy to check, a reply to look for, a
@@ -127,71 +138,136 @@ extension AppModel {
         return "Set: you will be woken at \(clockTime) with your note. Nothing else to do for it until then; it runs while Muster is open."
     }
 
-    func useRoutines(_ call: ToolCall, as agent: Agent) -> String {
-        struct Arguments: Decodable {
-            let title: String?
-            let instructions: String?
-            let time: String?
-            let days: [String]?
-            let everyHours: Int?
-            let everyMinutes: Int?
-            let aloud: Bool?
-            enum CodingKeys: String, CodingKey {
-                case title, instructions, time, days, aloud
-                case everyHours = "every_hours"
-                case everyMinutes = "every_minutes"
-            }
-        }
-        let arguments = (try? JSONDecoder().decode(Arguments.self, from: Data(call.arguments.utf8)))
-            ?? Arguments(title: nil, instructions: nil, time: nil, days: nil, everyHours: nil, everyMinutes: nil, aloud: nil)
-        let mine = routines(of: agent.id)
+    func noteRoutineChange(_ change: Activity.RoutineChange, routine: Routine) {
+        var activity = Activity(kind: .schedule, subject: routine.title, status: .done,
+                                output: routine.schedule.summary + (routine.dryRun ? " · Dry run" : ""))
+        activity.routineChange = change
+        addCard(activity, to: routine.agentID)
+    }
 
-        switch call.name {
-        case "list_routines":
+    private struct RoutineArguments: Decodable {
+        let id: UUID?
+        let title: String?
+        let instructions: String?
+        let time: String?
+        let days: [String]?
+        let everyHours: Int?
+        let everyMinutes: Int?
+        let aloud: Bool?
+        let enabled: Bool?
+        enum CodingKeys: String, CodingKey {
+            case id, title, instructions, time, days, aloud, enabled
+            case everyHours = "every_hours"
+            case everyMinutes = "every_minutes"
+        }
+
+        func schedule(previous: Schedule? = nil) -> Schedule? {
+            guard time != nil || days != nil || everyMinutes != nil || everyHours != nil else {
+                return previous ?? .daily(hour: 8)
+            }
+            guard previous?.kind != .once else { return nil }
+            if let minutes = everyMinutes {
+                guard everyHours == nil, time == nil, days == nil, (1...525600).contains(minutes) else { return nil }
+                return .every(minutes: minutes)
+            }
+            if let hours = everyHours {
+                guard time == nil, days == nil, (1...8760).contains(hours) else { return nil }
+                return .every(hours: hours)
+            }
+            let prior = previous?.kind == .daily ? previous : nil
+            let raw = time ?? "\(prior?.hour ?? 8):\(prior?.minute ?? 0)"
+            let parts = raw.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 2, let hour = Int(parts[0]), let minute = Int(parts[1]),
+                  (0..<24).contains(hour), (0..<60).contains(minute) else { return nil }
+            if let days {
+                let allowed = (Schedule.shortNames + Schedule.dayNames).map { $0.lowercased() }
+                    + ["weekdays", "workdays", "weekends", "weekend", "every day", "everyday", "daily", "all"]
+                guard days.allSatisfy({ allowed.contains($0.lowercased().trimmingCharacters(in: .whitespaces)) }) else { return nil }
+            }
+            return .daily(hour: hour, minute: minute, weekdays: days.map(Schedule.weekdays(from:)) ?? prior?.weekdays ?? [])
+        }
+    }
+
+    func useRoutines(_ call: ToolCall, as agent: Agent) -> String {
+        let result = applyRoutineCall(call, as: agent)
+        if result.hasPrefix("Error:"), call.name == "schedule_routine" {
+            routineProposals[agent.id]?.invalid = true
+        }
+        return result
+    }
+
+    private func applyRoutineCall(_ call: ToolCall, as agent: Agent) -> String {
+        let mine = routines(of: agent.id)
+        if call.name == "list_routines" {
             guard !mine.isEmpty else { return "You have no routines." }
             return mine.map {
-                "\($0.title): \($0.schedule.summary)\($0.aloud ? ", read aloud" : "")\($0.enabled ? "" : " (paused)") — \($0.instructions)"
-            }
-                .joined(separator: "\n")
-
+                "[\($0.id)] \($0.title): \($0.schedule.summary)\($0.aloud ? ", read aloud" : "")\($0.enabled ? "" : " (paused)")\($0.dryRun ? " (dry run)" : "") — \($0.instructions)"
+            }.joined(separator: "\n")
+        }
+        if routineProposals[agent.id] != nil && call.name != "schedule_routine" {
+            return "Error: only propose new recurring schedules during a takeover."
+        }
+        if call.name == "come_back_later" { return comeBackLater(call, as: agent) }
+        guard let args = try? JSONDecoder().decode(RoutineArguments.self, from: Data(call.arguments.utf8)) else {
+            return "Error: invalid routine fields."
+        }
+        let title = args.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let instructions = args.instructions?.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch call.name {
         case "cancel_routine":
-            let needle = (arguments.title ?? "").lowercased()
-            guard !needle.isEmpty,
-                  let match = mine.first(where: { $0.title.lowercased() == needle })
-                    ?? mine.first(where: { $0.title.lowercased().contains(needle) })
-            else { return "No routine like that. Yours: \(mine.map(\.title).joined(separator: ", "))." }
+            let matches: [Routine]
+            if let id = args.id {
+                matches = mine.filter { $0.id == id }
+            } else if let title, !title.isEmpty {
+                let exact = mine.filter { $0.title.localizedCaseInsensitiveCompare(title) == .orderedSame }
+                matches = exact.isEmpty ? mine.filter { $0.title.localizedCaseInsensitiveContains(title) } : exact
+            } else { return "Error: specify a routine ID or title." }
+            guard matches.count == 1, let match = matches.first else {
+                return "Error: no unique match. Use list_routines and pass the exact ID."
+            }
             deleteRoutine(match.id)
-            addCard(Activity(
-                kind: .unschedule, subject: match.title, status: .done, output: match.schedule.summary
-            ), to: agent.id)
+            addCard(Activity(kind: .unschedule, subject: match.title, status: .done, output: match.schedule.summary), to: agent.id)
             return "Cancelled \(match.title)."
 
-        case "come_back_later":
-            return comeBackLater(call, as: agent)
-
-        default:
-            guard let title = arguments.title, !title.trimmingCharacters(in: .whitespaces).isEmpty,
-                  let instructions = arguments.instructions, !instructions.trimmingCharacters(in: .whitespaces).isEmpty
-            else { return "A routine needs a title and instructions." }
-            let schedule: Schedule
-            if let minutes = arguments.everyMinutes, minutes > 0 {
-                schedule = .every(minutes: minutes)
-            } else if let hours = arguments.everyHours, hours > 0 {
-                schedule = .every(hours: hours)
-            } else {
-                let parts = (arguments.time ?? "08:00").split(separator: ":").compactMap { Int($0) }
-                guard let hour = parts.first, (0..<24).contains(hour) else { return "Use time as HH:MM, 24-hour." }
-                let minute = parts.count > 1 ? min(max(parts[1], 0), 59) : 0
-                schedule = .daily(hour: hour, minute: minute, weekdays: Schedule.weekdays(from: arguments.days ?? []))
+        case "update_routine":
+            guard let id = args.id, let current = mine.first(where: { $0.id == id }) else {
+                return "Error: use an ID from your own list_routines."
             }
-            let routine = addRoutine(
-                for: agent.id, title: title, instructions: instructions, schedule: schedule, aloud: arguments.aloud ?? false
-            )
-            addCard(Activity(
-                kind: .schedule, subject: routine.title, status: .done, output: schedule.summary
-            ), to: agent.id)
-            let heard = routine.aloud ? " It will be read aloud." : ""
-            return "Scheduled \(routine.title): \(schedule.summary). It runs while Muster is open.\(heard)"
+            guard let schedule = args.schedule(previous: current.schedule), title != "", instructions != "" else {
+                return "Error: invalid edit. Use HH:MM and valid days or one interval. Wake-up times are fixed."
+            }
+            var updated = current
+            updated.schedule = schedule
+            if let title { updated.title = title }
+            if let instructions, instructions != current.instructions {
+                updated.instructions = instructions
+                updated.dryRun = current.dryRun || Routine.looksLikeItActs(instructions)
+            }
+            if let enabled = args.enabled { updated.enabled = enabled }
+            if let aloud = args.aloud { updated.aloud = aloud }
+            guard updated != current else { return "Unchanged: \(current.title)." }
+            updateRoutine(updated)
+            let change: Activity.RoutineChange = updated.enabled == current.enabled ? .edited : updated.enabled ? .resumed : .paused
+            noteRoutineChange(change, routine: updated)
+            return "\(change.rawValue.capitalized) \(updated.title): \(schedule.summary)\(updated.dryRun ? " · Dry run" : "")."
+
+        case "schedule_routine":
+            guard let title, !title.isEmpty, let instructions, !instructions.isEmpty,
+                  let schedule = args.schedule() else {
+                return "Error: supply a title, instructions and a valid daily time or interval."
+            }
+            if routineProposals[agent.id] != nil {
+                let item = Routine(agentID: agent.id, title: title, instructions: instructions,
+                                   schedule: schedule, nextRun: .distantFuture, aloud: args.aloud ?? false,
+                                   dryRun: Routine.looksLikeItActs(instructions))
+                if let result = routineProposals[agent.id]?.stage(item) { return result }
+            }
+            let item = addRoutine(for: agent.id, title: title, instructions: instructions, schedule: schedule, aloud: args.aloud ?? false)
+            noteRoutineChange(.scheduled, routine: item)
+            let heard = item.aloud ? " It will be read aloud." : ""
+            return "Scheduled \(item.title): \(schedule.summary). It runs while Muster is open.\(heard)\(item.dryRun ? " Dry run." : "")"
+        default:
+            return "Error: unknown routine action."
         }
     }
 }

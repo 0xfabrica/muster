@@ -132,10 +132,17 @@ extension ChatMessage {
             break
         }
         if let dot = text.range(of: #"^\d{1,3}[.)] "#, options: .regularExpression) { text.removeSubrange(dot) }
+        // A picture or a link reads as its words, not its address.
+        text = text.replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
         return text
             .replacingOccurrences(of: "**", with: "")
             .replacingOccurrences(of: "__", with: "")
             .replacingOccurrences(of: "`", with: "")
             .trimmingCharacters(in: .whitespaces)
     }
+}
+
+extension String {
+    /// With a capital first letter: a model writes its reasons as fragments, and a card shows sentences.
+    public var sentenceStart: String { prefix(1).uppercased() + dropFirst() }
 }

@@ -148,6 +148,9 @@ public enum ChatGPTPlan {
     /// outside their plan as locked. Before sign-in (or offline), this catalog stays browsable with
     /// each model's tier.
     public static let knownModels: [PlanModel] = [
+        PlanModel(id: "gpt-6.3-astra", name: "GPT-6.3 Astra", minTier: .plus),
+        PlanModel(id: "gpt-6.2-sol", name: "GPT-6.2 Sol", minTier: .plus),
+        PlanModel(id: "gpt-6.2-astra", name: "GPT-6.2 Astra", minTier: .pro),
         PlanModel(id: "gpt-5.4", name: "GPT-5.4", minTier: .plus),
         PlanModel(id: "gpt-5.4-mini", name: "GPT-5.4 Mini", minTier: .free),
         PlanModel(id: "gpt-5.4-nano", name: "GPT-5.4 Nano", minTier: .free),
@@ -270,7 +273,7 @@ public enum ChatGPTPlan {
             tools: wireTools.isEmpty ? nil : wireTools,
             reasoning: effort == .automatic ? nil : RequestBody.Reasoning(effort: effort.rawValue)
         )
-        return try JSONEncoder().encode(body)
+        return try JSONEncoder.request.encode(body)
     }
 
     struct WireTool: Encodable {

@@ -184,7 +184,9 @@ struct LocalBrainTests {
     }
 
     @Test func claudeCodeUsesExactVersionedModelsAndUpgradesBareAliases() throws {
-        #expect(LocalBrain.claudeCode.defaultModel == "claude-sonnet-5-5")
+        #expect(LocalBrain.claudeCode.defaultModel == "claude-sonnet-5-6")
+        #expect(LocalBrain.claudeCode.suggestedModels.contains("claude-opus-5-6"))
+        #expect(LocalBrain.claudeCode.suggestedModels.contains("claude-sonnet-5-6"))
         #expect(LocalBrain.claudeCode.suggestedModels.contains("claude-opus-5-5"))
         #expect(LocalBrain.claudeCode.suggestedModels.contains("claude-fable-5-2"))
         #expect(LocalBrain.claudeCode.suggestedModels.contains("claude-fable-5-1"))
@@ -203,9 +205,9 @@ struct LocalBrainTests {
         #expect(ModelName.display("gpt-6.2-astra") == "GPT-6.2 Astra")
         #expect(ModelName.display("gpt-reserve") == "GPT Reserve")
 
-        #expect(LocalBrain.resolveClaudeCodeExactModel("opus") == "claude-opus-5-5")
+        #expect(LocalBrain.resolveClaudeCodeExactModel("opus") == "claude-opus-5-6")
         #expect(LocalBrain.resolveClaudeCodeExactModel("fable") == "claude-fable-5-2")
-        #expect(LocalBrain.resolveClaudeCodeExactModel("sonnet") == "claude-sonnet-5-5")
+        #expect(LocalBrain.resolveClaudeCodeExactModel("sonnet") == "claude-sonnet-5-6")
         #expect(LocalBrain.resolveClaudeCodeExactModel("claude-fable-5-1") == "claude-fable-5-1")
         #expect(LocalBrain.resolveClaudeCodeExactModel("claude-opus-4-8") == "claude-opus-4-8")
 
@@ -268,10 +270,11 @@ struct LocalBrainTests {
         state.providers.removeAll { LocalBrain(providerID: $0.id) != nil }
         let names = state.migrated().providers.map(\.name)
         #if MUSTER_PERSONAL_CLI_BRAINS
-        #expect(names.contains("Claude Code") && names.contains("OpenCode") && names.contains("Codex"))
+        #expect(names.contains("Claude Code") && names.contains("OpenCode") && names.contains("Codex")
+            && names.contains("Gemini plan"))
         #else
         #expect(names.contains("OpenCode"))
-        #expect(!names.contains("Claude Code") && !names.contains("Codex"))
+        #expect(!names.contains("Claude Code") && !names.contains("Codex") && !names.contains("Gemini plan"))
         #endif
     }
 
@@ -368,5 +371,230 @@ struct CodexBrainTests {
         #else
         #expect(!ProviderConfig.presets().contains { $0.name == "Codex" })
         #endif
+    }
+}
+
+/// Gemini plan through Google's Antigravity CLI: the subscription signs in there, and Muster
+/// starts headless turns with every tool denied (ADR 0070).
+@Suite("Gemini plan brain")
+struct GeminiPlanBrainTests {
+    private func fake(_ brain: LocalBrain, printing output: String) throws -> LocalBrainLocator {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let bin = directory.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let script = bin.appendingPathComponent(brain.command)
+        try """
+        #!/bin/sh
+        cat > /dev/null
+        cat <<'OUT'
+        \(output)
+        OUT
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        return LocalBrainLocator(folders: [bin])
+    }
+
+    private func reply(_ brain: LocalBrain, _ locator: LocalBrainLocator) async throws -> String {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let provider = LocalBrainProvider(brain: brain, locator: locator, directory: directory)
+        var text = ""
+        for try await event in provider.stream(model: "", turns: [ChatTurn(role: .user, content: "hi")]) {
+            if case let .text(piece) = event { text += piece }
+        }
+        return text
+    }
+
+    @Test func chatTurnsDenyEveryToolAndCarryTheInstructionsAndModel() throws {
+        let arguments = LocalBrain.gemini.arguments(
+            model: "gemini-4-neon-high", system: "Be brief.", prompt: "Hi."
+        )
+        #expect(Array(arguments.prefix(2)) == ["--output-format", "stream-json"])
+        #expect(arguments.contains("--disable-slash-commands"))
+        #expect(!arguments.contains("--dangerously-skip-permissions"))
+
+        let settingsIndex = try #require(arguments.firstIndex(of: "--settings"))
+        let settingsData = Data(arguments[settingsIndex + 1].utf8)
+        let settings = try #require(JSONSerialization.jsonObject(with: settingsData) as? [String: Any])
+        let permissions = try #require(settings["permissions"] as? [String: Any])
+        let deny = try #require(permissions["deny"] as? [String])
+        #expect(Set(deny) == [
+            "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "command(*)", "mcp(*)",
+        ])
+
+        let modelIndex = try #require(arguments.firstIndex(of: "--model"))
+        #expect(arguments[modelIndex + 1] == "gemini-4-neon-high")
+        #expect(arguments.suffix(2).first == "-p")
+        #expect(arguments.last?.contains("Be brief.") == true)
+        #expect(arguments.last?.hasSuffix("Hi.") == true)
+    }
+
+    @Test func anEmptyModelLetsAntigravityChooseAndADashPromptIsNotAFlag() {
+        let arguments = LocalBrain.gemini.arguments(model: "", system: nil, prompt: "-please answer")
+        #expect(!arguments.contains("--model"))
+        #expect(arguments.last?.hasPrefix("\n-please answer") == true)
+    }
+
+    @Test func aFullAccessProjectTurnUsesItsOwnToolsWithoutApprovalStalls() {
+        let arguments = LocalBrain.gemini.arguments(
+            model: "", system: nil, prompt: "Fix it.", access: .ownTools
+        )
+        #expect(arguments.contains("--dangerously-skip-permissions"))
+        #expect(!arguments.contains("--settings"))
+        #expect(LocalBrain.gemini.requiresFullAccess == false)
+    }
+
+    @Test func itReadsStreamedWordsAndTheTerminalResult() {
+        let active = #"{"event":"step_update","step_update":{"step_type":"agent_response","state":"ACTIVE","text_delta":"Hello "}}"#
+        let done = #"{"event":"step_update","step_update":{"step_type":"agent_response","state":"DONE","text_delta":"there"}}"#
+        let initEvent = #"{"event":"init","conversation_id":"c","init":{"cwd":"/tmp"}}"#
+        let success = #"{"event":"result","result":{"status":"SUCCESS","response":"Hello there"}}"#
+        let failure = #"{"event":"result","result":{"status":"ERROR","response":"","error":"Authentication required"}}"#
+
+        #expect(LocalBrain.gemini.parse(initEvent) == .ignore)
+        #expect(LocalBrain.gemini.parse(active) == .text("Hello "))
+        #expect(LocalBrain.gemini.parse(done) == .text("there"))
+        #expect(LocalBrain.gemini.parse(success) == .final("Hello there"))
+        #expect(LocalBrain.gemini.parse(failure) == .failure(
+            "Gemini plan: sign in to Antigravity CLI in Terminal with your Google account, then try again."
+        ))
+    }
+
+    @Test func toolStepsBecomeActivityInAProjectTurn() {
+        let line = #"{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"swift test"}}}}"#
+        #expect(LocalBrain.gemini.parse(line) == .tool(name: "run_command", detail: "swift test"))
+    }
+
+    @Test func itReadsTheSignedInCatalogFromAgysOutput() {
+        let catalog = """
+        Fetching available models...
+        gemini-4-neon-high           Gemini Neon (High)
+        gemini-4-neon-high           Gemini Neon (High)
+        gemini-pro-orchestrator-neon  Orchestrator (Neon)
+        gemini-3.8-flash-high        Gemini 3.8 Flash (High)
+        Error: Please sign in to view available models.
+        """
+        #expect(LocalBrain.geminiModels(in: catalog) == [
+            "gemini-4-neon-high", "gemini-pro-orchestrator-neon", "gemini-3.8-flash-high",
+        ])
+        #expect(LocalBrain.geminiModels(in: "Fetching available models...\nError: Please sign in") == [])
+    }
+
+    @Test func theSignedInAccountsCatalogIsReadThroughTheCLI() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bin = directory.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let script = bin.appendingPathComponent(LocalBrain.gemini.command)
+        try """
+        #!/bin/sh
+        cat <<'OUT'
+        gemini-4-neon-high           Gemini Neon (High)
+        gemini-4-carbon-medium       Gemini Carbon (Medium)
+        OUT
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let provider = LocalBrainProvider(
+            brain: .gemini, locator: LocalBrainLocator(folders: [bin]), directory: directory
+        )
+        #expect(try await provider.models() == ["gemini-4-neon-high", "gemini-4-carbon-medium"])
+    }
+
+    @Test func itReadsTheGoogleAddressFromTheLoginStatus() async throws {
+        #expect(LocalBrain.geminiEmail(in: "Signed in as person@example.com (Google OAuth).\n") == "person@example.com")
+        #expect(LocalBrain.geminiEmail(in: "Not signed in.") == nil)
+
+        let locator = try fake(.gemini, printing: "Signed in as person@example.com (Google OAuth).")
+        #expect(await locator.geminiLoginStatus() == GeminiLoginStatus(
+            installed: true, signedIn: true, email: "person@example.com"
+        ))
+        #expect(await locator.signInToGemini() == nil)
+    }
+
+    @Test func anOlderCLIStillReportsWhetherItsModelsAreSignedIn() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bin = directory.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let script = bin.appendingPathComponent(LocalBrain.gemini.command)
+        try """
+        #!/bin/sh
+        if [ "$1" = "login" ]; then
+          echo 'Error: unexpected argument "login"' >&2
+          exit 2
+        fi
+        echo "gemini-4-neon-high           Gemini Neon (High)"
+        echo "gemini-4-carbon-medium       Gemini Carbon (Medium)"
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let status = await LocalBrainLocator(folders: [bin]).geminiLoginStatus()
+        #expect(status == GeminiLoginStatus(installed: true, signedIn: true))
+    }
+
+    @Test func signInReportsAFailedCLIRun() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bin = directory.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let script = bin.appendingPathComponent(LocalBrain.gemini.command)
+        try """
+        #!/bin/sh
+        echo 'Google refused the sign-in.' >&2
+        exit 1
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let result = await LocalBrainLocator(folders: [bin]).signInToGemini()
+        #expect(result?.contains("Google refused the sign-in.") == true)
+    }
+
+    @Test func itStreamsAnAnswerThroughItsJSONEvents() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let locator = try fake(.gemini, printing: """
+        {"event":"init","conversation_id":"c","init":{"cwd":"/tmp"}}
+        {"event":"step_update","step_update":{"step_type":"agent_response","state":"ACTIVE","text_delta":"Hello "}}
+        {"event":"step_update","step_update":{"step_type":"agent_response","state":"DONE","text_delta":"there"}}
+        {"event":"result","result":{"status":"SUCCESS","response":"Hello there"}}
+        """)
+        #expect(try await reply(.gemini, locator) == "Hello there")
+    }
+
+    @Test func itIsAGeminiMarkedPersonalBuildBrain() {
+        let preset = LocalBrain.gemini.preset()
+        #expect(preset.name == "Gemini plan")
+        #expect(preset.brand == "gemini")
+        #expect(preset.requiresKey == false)
+        #expect(LocalBrain.gemini.command == "agy")
+        #expect(LocalBrain.gemini.package.isEmpty)
+        #expect(LocalBrain.gemini.installHint.contains("antigravity.google"))
+        #expect(!preset.seesPictures)
+        #if MUSTER_PERSONAL_CLI_BRAINS
+        #expect(LocalBrain.enabledCases.contains(.gemini))
+        #expect(ProviderConfig.presets().contains { $0.id == LocalBrain.gemini.providerID })
+        #else
+        #expect(!LocalBrain.enabledCases.contains(.gemini))
+        #expect(!ProviderConfig.presets().contains { $0.id == LocalBrain.gemini.providerID })
+        #endif
+    }
+
+    /// Runs the person's real Antigravity sign-in once. Only with MUSTER_LIVE_GEMINI=1.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MUSTER_LIVE_GEMINI"] == "1"))
+    func liveGeminiAnswersWithTheSubscription() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let provider = LocalBrainProvider(brain: .gemini, directory: directory)
+        let models = try await provider.models()
+        #expect(!models.isEmpty)
+        var text = ""
+        let turns = [
+            ChatTurn(role: .system, content: "Answer in two words."),
+            ChatTurn(role: .user, content: "Say hello there"),
+        ]
+        for try await event in provider.stream(model: "", turns: turns) {
+            if case let .text(piece) = event { text += piece }
+        }
+        #expect(text.lowercased().contains("hello"))
     }
 }

@@ -5,14 +5,14 @@ import SwiftUI
 /// composer, and compared by that owner: a closure here would be new on every redraw, and SwiftUI
 /// cannot compare closures.
 struct ReplyAction: Equatable {
-    let owner: UUID
-    let replyingTo: Binding<ChatMessage?>
+    let place: ComposerPlace
+    let model: AppModel
 
     @MainActor func callAsFunction(_ message: ChatMessage) {
-        replyingTo.wrappedValue = message
+        model[composer: place].replyID = message.id
     }
 
-    static func == (lhs: ReplyAction, rhs: ReplyAction) -> Bool { lhs.owner == rhs.owner }
+    static func == (lhs: ReplyAction, rhs: ReplyAction) -> Bool { lhs.place == rhs.place && lhs.model === rhs.model }
 }
 
 private struct ReplyActionKey: EnvironmentKey {
@@ -27,15 +27,16 @@ private struct ReplyActionKey: EnvironmentKey {
 struct ConversationScroller: Equatable {
     let conversation: UUID
     let proxy: ScrollViewProxy
+    let target: Binding<UUID?>
 
     /// The row at the top of the view, at once.
     @MainActor func toTop(_ id: UUID) {
         proxy.scrollTo(id, anchor: .top)
     }
 
-    /// The row in the middle of the view, gliding there unless motion is reduced.
-    @MainActor func reveal(_ id: UUID, reduceMotion: Bool) {
-        withAnimation(reduceMotion ? nil : Theme.settle) { proxy.scrollTo(id, anchor: .center) }
+    /// The owner loads earlier rows before centering a quote outside the current page.
+    @MainActor func reveal(_ id: UUID) {
+        target.wrappedValue = id
     }
 
     static func == (lhs: ConversationScroller, rhs: ConversationScroller) -> Bool { lhs.conversation == rhs.conversation }
@@ -64,12 +65,22 @@ private struct MessageFlowActionsKey: EnvironmentKey {
     static var defaultValue: MessageFlowActions? { nil }
 }
 
+private struct NarrowConversationKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 private struct LocalFileRootKey: EnvironmentKey {
     // Computed: a stored default would be a global of a non-Sendable type.
     static var defaultValue: URL? { nil }
 }
 
 extension EnvironmentValues {
+    /// The conversation is too narrow for a reply's actions to fit beside its bubble.
+    var narrowConversation: Bool {
+        get { self[NarrowConversationKey.self] }
+        set { self[NarrowConversationKey.self] = newValue }
+    }
+
     /// The folder a message's file paths are relative to: its teammate's project or workspace.
     var localFileRoot: URL? {
         get { self[LocalFileRootKey.self] }
@@ -89,5 +100,20 @@ extension EnvironmentValues {
     var messageFlowActions: MessageFlowActions? {
         get { self[MessageFlowActionsKey.self] }
         set { self[MessageFlowActionsKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// Tells the rows inside when the column has lost its full reading width.
+    func tellsNarrow() -> some View { modifier(TellsNarrow()) }
+}
+
+private struct TellsNarrow: ViewModifier {
+    @State private var narrow = false
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.narrowConversation, narrow)
+            .onGeometryChange(for: Bool.self) { $0.size.width < Theme.readingWidth + 56 } action: { narrow = $0 }
     }
 }

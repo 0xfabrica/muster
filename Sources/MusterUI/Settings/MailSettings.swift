@@ -21,7 +21,7 @@ struct MailSettings: View {
     var body: some View {
         ScrollView {
         VStack(alignment: .leading, spacing: 22) {
-            Text("Send your teammates' email drafts from your own address. You press Send on each one; a teammate never sends by itself.")
+            Text("Send email drafts from your own address. Nothing sends until you click Send.")
                 .font(Theme.rowDetail)
                 .foregroundStyle(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -78,7 +78,7 @@ struct MailSettings: View {
                         .foregroundStyle(Theme.danger)
                         .lineLimit(2)
                     Spacer()
-                    Button("Save mailbox", action: save)
+                    Button("Save Mailbox", action: save)
                         .buttonStyle(PrimaryButtonStyle())
                         .disabled(!address.contains("@") || password.isEmpty || (preset == .custom && host.isEmpty))
                 }
@@ -131,13 +131,13 @@ struct MailSettings: View {
             Spacer(minLength: 8)
             ZStack {
                 if testing == account.id { ProgressView().controlSize(.small) }
-                Button("Send test") { test(account) }
+                Button("Send Test") { test(account) }
                     .buttonStyle(SecondaryButtonStyle())
                     .opacity(testing == account.id ? 0 : 1)
                     .disabled(testing == account.id)
             }
             .fixedSize()
-            Button("Remove") { model.deleteMailAccount(account.id) }
+            Button("Remove…") { Removal.mailbox(account, from: model).ask() }
                 .buttonStyle(SecondaryButtonStyle())
         }
         .padding(.horizontal, 16)

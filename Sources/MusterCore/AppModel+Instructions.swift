@@ -51,7 +51,7 @@ extension AppModel {
     var mailboxNote: String? {
         guard !rest.mailAccounts.isEmpty else { return nil }
         return """
-        An email goes out from \(rest.mailAccounts.map(\.address).formatted(.list(type: .or))) \
+        An email goes out from \(rest.mailAccounts.map(\.address).formatted(.list(type: .or).locale(Locale(identifier: "en_GB")))) \
         through Muster's own SMTP: write it with draft_email and it is sent when \(userName) \
         presses Send on its card. A request to send mail, a test email or "use SMTP" means exactly \
         that. Never look for SMTP settings, keys or .env files, and never send mail with a command.
@@ -79,21 +79,22 @@ extension AppModel {
     }
 
     /// A brain Muster gives its own tools: every API provider and the ChatGPT plan (Responses API
-    /// function calling). Local CLI brains only talk unless running with their own tools (ADR 0034).
+    /// function calling), and Gemini plan through a private MCP server (ADR 0070). The other local
+    /// CLI brains only talk unless running with their own tools (ADR 0034).
     public func offersTools(to agent: Agent) -> Bool {
-        LocalBrain(providerID: agent.providerID) == nil
+        toolAccess(for: agent) == .muster
     }
 
     /// What this teammate's answer gets: Muster's tools, its own, or none. A full-access teammate
     /// on a local coding CLI (Claude Code, Codex, OpenCode) works in its project with the tool's
-    /// own tools (ADR 0034); API providers and the ChatGPT plan use Muster's harness; local CLIs
-    /// without full access or a project folder only chat.
+    /// own tools (ADR 0034); API providers, the ChatGPT plan and otherwise Gemini plan use Muster's
+    /// harness; the other local CLIs without full access or a project folder only chat.
     func toolAccess(for agent: Agent) -> ToolAccess {
-        guard LocalBrain(providerID: agent.providerID) != nil else {
+        guard let brain = LocalBrain(providerID: agent.providerID) else {
             return .muster
         }
-        guard agent.fullAccess, agent.projectURL != nil else { return .none }
-        return .own
+        if agent.fullAccess, agent.projectURL != nil { return .own }
+        return brain.takesMusterTools ? .muster : .none
     }
 
     /// What a brain with no tools answers when it wrote a tool call it cannot make: the words are
@@ -200,8 +201,9 @@ extension AppModel {
             lines.append(connectorNotes.joined(separator: "\n"))
             lines.append("""
             Connected apps show up as tools named <app>__<tool>. Use them when the job belongs to \
-            a connected app instead of describing how it would be done. A tool the server marks \
-            read-only may run on its own; every other call needs \(userName)'s yes first.
+            a connected app instead of describing how it would be done. \(agent.fullAccess
+                ? "They run without asking, except tools marked as destructive and apps lent for one message."
+                : "A tool the server marks read-only may run on its own; every other call needs \(userName)'s yes first.")
             """)
         }
         lines.append("""
@@ -216,12 +218,18 @@ extension AppModel {
         Never claim you sent it.
         """)
         if let mailboxNote { lines.append(mailboxNote) }
+        if let xNote = xNote(for: agent) { lines.append(xNote) }
         if let macAppNote { lines.append(macAppNote) }
         if let googleNote = googleNote(for: agent) { lines.append(googleNote) }
         lines.append("""
         When \(userName) wants something done regularly ("every morning", "on Fridays"), set it up \
         with schedule_routine instead of promising to remember. Routines run while Muster is open. \
         If they want that run read out, set aloud and keep the result to a few sentences.
+        Use list_routines before changing recurring work. Edit, pause or resume your own schedules with update_routine. \
+        Use cancel_routine only for removal. When the person delegates ongoing work, pass the relevant brief, \
+        constraints and desired deliverables via ask_teammate. For overlapping schedules use replace_routine_ids \
+        with your exact active recurring IDs, ask the recipient to schedule the replacements and wait for confirmation. \
+        Never cancel the originals separately. Only report changes confirmed by Muster. Never pass credentials.
         When something needs you again later, once (a deploy finishing, an answer to look for, \
         something \(userName) asks to be reminded of at a time), use come_back_later: you are woken \
         then with your note. Never say you will check back later without setting it.
@@ -231,6 +239,7 @@ extension AppModel {
         one action: kind draft, and \(userName)'s click asks you to write the draft; or kind approve, \
         and the click is their yes. Then stop and wait. Use show_chart for a handful of numbers, \
         bar or line. A longer write-up goes to show_document, which saves it for \(userName) to open.
+        To show a picture or video from your workspace, put ![caption](path) on a line of its own.
         """)
         let routines = self.routines(of: agent.id)
         if !routines.isEmpty {
@@ -238,11 +247,12 @@ extension AppModel {
         }
         let skills = skills(of: agent)
         if !skills.isEmpty {
-            lines.append("Skills you can load with use_skill when a task matches one:")
+            lines.append("Skills available on demand (call use_skill before starting a matching task):")
             lines += skills.map { "- \($0.id): \($0.summary)" }
-            lines.append("Load the skill before starting that kind of task, and follow it.")
+            lines.append("When a request matches a skill above, call use_skill with its exact name first and follow it.")
         }
         if let memory = memoryPrompt(for: agent) { lines.append(memory) }
+        if let scratchpad = scratchpadPrompt(for: agent) { lines.append(scratchpad) }
         if canHandOff {
             lines.append("""
             When part of a request belongs to a teammate's job, hand it over with ask_teammate and \
@@ -253,6 +263,10 @@ extension AppModel {
             for. When more than one teammate helped, report with one short line per \
             teammate that starts with @ and their name ("@Fleet retried the 2 invoices"), then \
             what is left for \(userName), if anything.
+            For work that should not block you, call ask_teammate with background: true. It returns \
+            a handoff id at once; the answer arrives later as a message in this chat. Keep doing \
+            what you can now and never claim their result before it arrives. stop_handoff with \
+            that id cancels it.
             """)
         }
         lines.append("""
@@ -332,7 +346,11 @@ extension AppModel {
         lines.append("""
         You also have Muster's crew MCP tools (`muster_ask_teammate`, `muster_list_crew`, \
         `muster_remember`, `muster_list_memories`, `muster_post_in_room`) to delegate to other \
-        models, save shared facts, or post updates in your rooms. Never write commands or tool \
+        models, save shared facts, or post updates in your rooms. For scheduled work, use muster_list_routines, \
+        muster_schedule_routine, muster_update_routine or muster_cancel_routine. For an ongoing takeover, \
+        include overlapping active routine IDs as replace_routine_ids in a synchronous muster_ask_teammate \
+        with the full relevant brief. Let Muster pause the old schedules on success. Use muster_draft_message \
+        for posts and replies the person reviews. Never write commands or tool \
         calls in your message: use your tools. If you need something from \(userName), say it in \
         your answer instead of asking interactively. When you are done, say what you changed, what \
         you checked and what is left, in plain words.

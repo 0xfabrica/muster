@@ -33,24 +33,49 @@ extension AppModel {
         slackFetch: @escaping @Sendable (URLRequest) async throws -> Data = { request in
             throw Offline.leaving("slackFetch", request.url)
         },
+        imageFetch: @escaping @Sendable (URLRequest) async throws -> Data = { request in
+            throw Offline.leaving("imageFetch", request.url)
+        },
         makeSocket: @escaping @Sendable () -> any ChatSocket = { Offline.Socket() },
         audio: any AudioPlaying = MacAudioPlayer(),
         google: (any GoogleAPI)? = nil,
         googleFor: (@Sendable (GoogleAccount) -> any GoogleAPI)? = nil,
         desktop: any DesktopReader = AgentDesktop(),
+        nativeDesktopObserver: any DesktopObserver = UnavailableDesktopObserver(),
+        nativeDesktopExecutor: (any DesktopExecutor)? = nil,
+        desktopCapturer: (any DesktopCapturer)? = nil,
+        desktopWaitUntil: DesktopDeadlineWait? = nil,
         firstLaunchBrains: [LocalBrain] = [],
         sendMail: @escaping MailSending = { account, _, _, _ in throw Offline.leaving("sendMail", URL(string: "smtp://\(account.host)")) },
         fetchGitHubPR: @escaping GitHubPR.Fetching = { ref in throw Offline.leaving("fetchGitHubPR", ref.url) },
-        fetchGitHubPRStatus: @escaping GitHubPR.StatusFetching = { ref in throw Offline.leaving("fetchGitHubPRStatus", ref.url) }
+        fetchGitHubPRStatus: @escaping GitHubPR.StatusFetching = { ref in throw Offline.leaving("fetchGitHubPRStatus", ref.url) },
+        xFetch: @escaping HTTPFetch = { request in throw Offline.leaving("xFetch", request.url) }
     ) -> AppModel {
-        AppModel(
+        let resolvedExecutor: any DesktopExecutor = nativeDesktopExecutor
+            ?? (nativeDesktopObserver as? any DesktopExecutor)
+            ?? ReadOnlyDesktopExecutor(backendKind: nativeDesktopObserver.backendKind)
+        let resolvedCapturer: any DesktopCapturer = desktopCapturer
+            ?? (nativeDesktopObserver as? any DesktopCapturer)
+            ?? UnavailableDesktopCapturer()
+        let model = AppModel(
             store: store, secrets: secrets, makeProvider: makeProvider, readWeb: readWeb, clock: clock,
             makeConnectorClient: makeConnectorClient, oauthFetch: oauthFetch, pause: pause, macApps: macApps,
             voice: voice, speechFetch: speechFetch, telegramFetch: telegramFetch, slackFetch: slackFetch,
+            imageFetch: imageFetch,
             makeSocket: makeSocket, audio: audio, google: google, googleFor: googleFor, desktop: desktop,
+            nativeDesktopObserver: nativeDesktopObserver,
+            nativeDesktopExecutor: resolvedExecutor,
+            desktopCapturer: resolvedCapturer,
+            desktopWaitUntil: desktopWaitUntil,
             firstLaunchBrains: firstLaunchBrains, sendMail: sendMail, fetchGitHubPR: fetchGitHubPR,
-            fetchGitHubPRStatus: fetchGitHubPRStatus
+            fetchGitHubPRStatus: fetchGitHubPRStatus, xFetch: xFetch
         )
+        model.liveLatencySource = .simulated
+        model.fullLivePostActionSettleNanoseconds = 0
+        model.makeLiveListener = { Offline.LiveListener() }
+        model.liveAppLauncher = Offline.AppLauncher()
+        model.makeLiveRealtimeTransport = { _ in Offline.RealtimeTransport() }
+        return model
     }
 }
 
@@ -82,5 +107,42 @@ enum Offline {
         func receive() async throws -> String { throw Offline.leaving("makeSocket", nil) }
         func send(_ text: String) async throws { throw Offline.leaving("makeSocket", nil) }
         func close() {}
+    }
+
+    final class LiveListener: LiveListening, @unchecked Sendable {
+        func start(locale: Locale, endpointingPause: TimeInterval, onEvent: @escaping @Sendable (LiveAudioEvent) -> Void) async throws {
+            throw CallError.unavailable
+        }
+        func setMuted(_ muted: Bool) {}
+        func setOutputDucking(_ active: Bool) {}
+        func stop() {}
+    }
+
+    struct AppLauncher: LiveAppLaunching {
+        func installedApps() -> [InstalledAppRecord] { [] }
+        func frontmostApp() -> DesktopAppInstance? { nil }
+        func openOrFocus(query: String, confirmTimeout: TimeInterval) async -> LiveAppLaunchOutcome {
+            .notFound(query: query)
+        }
+    }
+
+    final class RealtimeTransport: LiveRealtimeTransport, @unchecked Sendable {
+        var isConnected: Bool { false }
+        func connect(
+            endpointHost: String,
+            model: String,
+            apiKey: String,
+            instructions: String,
+            enableAudioInput: Bool,
+            enableVisionFrames: Bool,
+            onEvent: @escaping @Sendable (LiveRealtimeEvent) -> Void
+        ) async throws {
+            throw Offline.leaving("LiveRealtimeTransport", URL(string: "wss://\(endpointHost)/realtime"))
+        }
+        func sendUserText(_ text: String) async throws {
+            throw Offline.leaving("LiveRealtimeTransport", nil)
+        }
+        func cancelActiveResponse() async {}
+        func disconnect() {}
     }
 }

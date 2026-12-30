@@ -31,7 +31,10 @@ struct QuoteLine: View {
 struct ReplyBanner: View {
     @Environment(AppModel.self) private var model
     let quote: Quote
+    let reveal: () -> Void
     let onClose: () -> Void
+    @State private var overQuote = false
+    @State private var hovering = false
 
     /// How far the banner runs under the composer, so the two read as one piece.
     static let tuck: CGFloat = 20
@@ -47,29 +50,39 @@ struct ReplyBanner: View {
                 .fill(tint)
                 .frame(width: 3)
                 .padding(.vertical, 1)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
+            Button(action: reveal) {
+                HStack(spacing: Theme.Conversation.panelActionGap) {
                     Image(systemName: "arrowshape.turn.up.left.fill")
                         .font(Theme.Glyph.replying)
-                    Text(quote.author == "you" ? "Replying to yourself" : "Replying to \(quote.author)")
+                        .foregroundStyle(tint)
+                    Text(quote.author == "you" ? "You" : quote.author)
                         .font(Theme.replyHeading)
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Text(verbatim: quote.text.replacingOccurrences(of: "\n", with: " "))
+                        .font(Theme.rowDetail)
+                        .foregroundStyle(overQuote ? Theme.text : Theme.secondary)
+                        .lineLimit(1)
                 }
-                .foregroundStyle(tint)
-                Text(quote.text.replacingOccurrences(of: "\n", with: " "))
-                    .font(Theme.rowDetail)
-                    .foregroundStyle(Theme.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 8)
+            .buttonStyle(PressableStyle())
+            .onHover { overQuote = $0 }
+            .clickable()
+            .help("Show original message")
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(Theme.Glyph.dismiss)
                     .foregroundStyle(Theme.secondary)
-                    .frame(width: 22, height: 22)
+                    .frame(width: Theme.Conversation.chipHeight, height: Theme.Conversation.chipHeight)
+                    .background(Theme.hover.shown(when: hovering), in: Circle())
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
+            .onHover { hovering = $0 }
+            .clickable()
             .keyboardShortcut(.cancelAction)
             .help("Cancel the reply (Esc)")
             .accessibilityLabel("Cancel the reply")

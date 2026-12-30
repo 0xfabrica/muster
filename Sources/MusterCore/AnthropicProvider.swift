@@ -81,7 +81,7 @@ public struct AnthropicProvider: ChatProvider {
             thinking: thinkingBudget.map { Thinking(budgetTokens: $0) },
             messages: messages
         )
-        return try JSONEncoder().encode(body)
+        return try JSONEncoder.request.encode(body)
     }
 
     /// Translates chat turns into Anthropic's strictly alternating user/assistant messages, merging
@@ -123,7 +123,12 @@ public struct AnthropicProvider: ChatProvider {
                 }
                 append(role: "assistant", blocks: blocks)
             case .tool:
-                append(role: "user", blocks: [.toolResult(id: turn.toolCallID ?? "", content: turn.content ?? "", cached: false)])
+                append(role: "user", blocks: [.toolResult(
+                    id: turn.toolCallID ?? "",
+                    content: turn.content ?? "",
+                    images: turn.images,
+                    cached: false
+                )])
             }
         }
         return messages
@@ -257,8 +262,8 @@ public struct AnthropicProvider: ChatProvider {
             switch content[last] {
             case let .text(text, _):
                 content[last] = .text(text, cached: true)
-            case let .toolResult(id, text, _):
-                content[last] = .toolResult(id: id, content: text, cached: true)
+            case let .toolResult(id, text, images, _):
+                content[last] = .toolResult(id: id, content: text, images: images, cached: true)
             case .image, .toolUse:
                 break
             }
@@ -269,7 +274,7 @@ public struct AnthropicProvider: ChatProvider {
         case text(String, cached: Bool)
         case image(mediaType: String, data: String)
         case toolUse(id: String, name: String, input: JSONValue)
-        case toolResult(id: String, content: String, cached: Bool)
+        case toolResult(id: String, content: String, images: [TurnImage], cached: Bool)
 
         enum CodingKeys: String, CodingKey {
             case type, text, source, id, name, input, content
@@ -302,10 +307,19 @@ public struct AnthropicProvider: ChatProvider {
                 try container.encode(id, forKey: .id)
                 try container.encode(name, forKey: .name)
                 try container.encode(input, forKey: .input)
-            case let .toolResult(id, content, cached):
+            case let .toolResult(id, content, images, cached):
                 try container.encode("tool_result", forKey: .type)
                 try container.encode(id, forKey: .toolUseID)
-                try container.encode(content, forKey: .content)
+                if images.isEmpty {
+                    try container.encode(content, forKey: .content)
+                } else {
+                    var parts: [ContentBlock] = []
+                    if !content.isEmpty { parts.append(.text(content, cached: false)) }
+                    for image in images {
+                        parts.append(.image(mediaType: image.mediaType, data: image.data.base64EncodedString()))
+                    }
+                    try container.encode(parts, forKey: .content)
+                }
                 if cached { try container.encode(CacheControl.ephemeral, forKey: .cacheControl) }
             }
         }

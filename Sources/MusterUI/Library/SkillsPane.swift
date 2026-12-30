@@ -6,6 +6,12 @@ struct SkillsPane: View {
     @Environment(AppModel.self) private var model
     @Environment(\.flatSurfaces) private var flatSurfaces
     let query: String
+    let onUse: () -> Void
+
+    private var destination: ComposerPlace? {
+        model.selectedRoomID.map(ComposerPlace.room) ?? model.selectedAgentID.map(ComposerPlace.chat)
+    }
+
     @State private var editing: Skill?
     @State private var justInstalled: String?
     @State private var problem: String?
@@ -28,28 +34,73 @@ struct SkillsPane: View {
             || skill.summary.localizedCaseInsensitiveContains(needle)
     }
 
+    private func matchesTemplate(_ template: SkillTemplate) -> Bool {
+        let needle = query.trimmingCharacters(in: .whitespaces)
+        return needle.isEmpty || template.name.localizedCaseInsensitiveContains(needle)
+            || template.summary.localizedCaseInsensitiveContains(needle)
+            || template.category.localizedCaseInsensitiveContains(needle)
+    }
+
     var body: some View {
         let installed = model.skills.filter(matches)
-        let pool = discovered.isEmpty && flatSurfaces ? Self.scanMacSkills(installedIDs: Set(model.skills.map(\.id))) : discovered
+        let installedIDs = Set(model.skills.map(\.id))
+        let starters = SkillCatalog.templates.filter { !installedIDs.contains($0.id) && matchesTemplate($0) }
+        let pool = discovered.isEmpty && flatSurfaces ? Self.scanMacSkills(installedIDs: installedIDs) : discovered
         let others = pool.filter(matches)
         TileGrid {
             if !installed.isEmpty {
                 GridSection("Installed") {
                     ForEach(installed) { skill in
-                        Button { editing = skill } label: {
-                            Tile(title: skill.name) {
-                                ConnectorIcon(brand: nil, symbol: "book.closed")
+                        HStack(spacing: Theme.actionGap) {
+                            Button { editing = skill } label: {
+                                Tile(title: skill.name) {
+                                    ConnectorIcon(brand: nil, symbol: SkillCatalog.template(id: skill.id)?.symbol ?? "sparkles")
+                                } detail: {
+                                    Text(skill.summary)
+                                        .font(Theme.rowDetail)
+                                        .foregroundStyle(Theme.secondary)
+                                        .lineLimit(1)
+                                } trailing: {
+                                    Image(systemName: "slider.horizontal.3")
+                                        .font(Theme.Glyph.menuButton)
+                                        .foregroundStyle(Theme.secondary)
+                                }
+                            }
+                            .buttonStyle(PressableStyle())
+                            .clickable()
+                            .help("Edit " + skill.name + " · " + usedBy(model.teammates(usingSkill: skill.id)))
+                            if let destination {
+                                let added = model[composer: destination].chips.contains { $0.reference == .skill(skill.id) }
+                                Button(added ? "Added" : "Use") {
+                                    model[composer: destination].includeSkill(skill.suggestion)
+                                    onUse()
+                                }
+                                .buttonStyle(.pill)
+                                .help("Use " + skill.name + " in this message")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !starters.isEmpty {
+                GridSection("Starter skills") {
+                    ForEach(starters) { template in
+                        Button { install(template) } label: {
+                            Tile(title: template.name) {
+                                ConnectorIcon(brand: nil, symbol: template.symbol)
                             } detail: {
-                                Text(usedBy(model.teammates(usingSkill: skill.id)))
+                                Text(template.summary)
                                     .font(Theme.rowDetail)
                                     .foregroundStyle(Theme.secondary)
                                     .lineLimit(1)
                             } trailing: {
-                                PillLabel(text: "Edit")
+                                PillLabel(text: "Add")
                             }
                         }
                         .buttonStyle(PressableStyle())
-                        .help(skill.summary)
+                        .clickable()
+                        .help(template.summary)
                     }
                 }
             }
@@ -68,6 +119,7 @@ struct SkillsPane: View {
                     }
                 }
                 .buttonStyle(PressableStyle())
+                .clickable()
             }
 
             if !others.isEmpty {
@@ -86,6 +138,7 @@ struct SkillsPane: View {
                             }
                         }
                         .buttonStyle(PressableStyle())
+                        .clickable()
                         .help(skill.summary)
                     }
                 }
@@ -124,6 +177,17 @@ struct SkillsPane: View {
     private func install(_ folder: URL) {
         do {
             let skill = try model.installSkill(from: folder)
+            justInstalled = skill.id
+            editing = skill
+            problem = nil
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    private func install(_ template: SkillTemplate) {
+        do {
+            let skill = try model.installSkill(template)
             justInstalled = skill.id
             editing = skill
             problem = nil
@@ -194,9 +258,8 @@ private struct SkillSheet: View {
             .scrollContentBackground(.hidden)
 
             HStack(spacing: 8) {
-                Button("Remove") {
-                    try? model.removeSkill(skill.id)
-                    dismiss()
+                Button("Remove…", role: .destructive) {
+                    Removal.skill(skill, from: model) { dismiss() }.ask()
                 }
                 .buttonStyle(SecondaryButtonStyle())
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([skill.folder]) }

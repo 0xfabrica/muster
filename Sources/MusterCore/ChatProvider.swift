@@ -26,6 +26,14 @@ public struct ChatTurn: Encodable, Equatable, Sendable {
     public var pictures: [Reference] = []
     /// What the model is shown.
     public var images: [TurnImage] = []
+    /// When non-nil, `images` are transient desktop captures authorized ONLY for this provider.
+    /// Cleared immediately after use and never forwarded to a backup/different provider (Phase 5).
+    public var transientImageProvider: String? = nil
+    /// Stable provider configuration ID authorized to receive transient desktop capture images.
+    public var transientImageProviderID: UUID? = nil
+    /// Crew-wide takeover epoch when transient desktop capture images were authorized; if takeover
+    /// occurs before the turn is sent to the provider, the images are stripped.
+    public var transientImageTakeoverEpoch: UInt64? = nil
 
     public init(role: Role, content: String?, toolCalls: [ToolCall] = [], toolCallID: String? = nil) {
         self.role = role
@@ -34,8 +42,20 @@ public struct ChatTurn: Encodable, Equatable, Sendable {
         self.toolCallID = toolCallID
     }
 
-    public static func toolResult(for call: ToolCall, _ content: String) -> ChatTurn {
-        ChatTurn(role: .tool, content: content, toolCallID: call.id)
+    public static func toolResult(
+        for call: ToolCall,
+        _ content: String,
+        images: [TurnImage] = [],
+        authorizedProvider: String? = nil,
+        authorizedProviderID: UUID? = nil,
+        captureTakeoverEpoch: UInt64? = nil
+    ) -> ChatTurn {
+        var turn = ChatTurn(role: .tool, content: content, toolCallID: call.id)
+        turn.images = images
+        turn.transientImageProvider = authorizedProvider
+        turn.transientImageProviderID = authorizedProviderID
+        turn.transientImageTakeoverEpoch = captureTakeoverEpoch
+        return turn
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -109,6 +129,17 @@ public struct ToolSpec: Equatable, Sendable {
         self.description = description
         self.parameters = parameters
         self.mayRunInParallel = mayRunInParallel
+    }
+}
+
+extension JSONEncoder {
+    /// For what goes to a model. Dictionaries come out in a different order in every launch, and a
+    /// provider's prompt cache only matches the same bytes: with sorted keys, the tools and the
+    /// conversation of before a relaunch are still the ones it knows.
+    public static var request: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
     }
 }
 
@@ -367,7 +398,7 @@ public struct OpenAICompatibleProvider: ChatProvider {
                 body.reasoning_effort = effort.rawValue
             }
         }
-        request.httpBody = try JSONEncoder().encode(body)
+        request.httpBody = try JSONEncoder.request.encode(body)
         return request
     }
 

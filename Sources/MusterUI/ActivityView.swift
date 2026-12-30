@@ -138,18 +138,21 @@ struct ActivitySection: View {
 
     static let dayFormat: DateFormatter = {
         let format = DateFormatter()
+        format.locale = Locale(identifier: "en_GB")
         format.setLocalizedDateFormatFromTemplate("d MMM")
         return format
     }()
 
     static let longFormat: DateFormatter = {
         let format = DateFormatter()
+        format.locale = Locale(identifier: "en_GB")
         format.setLocalizedDateFormatFromTemplate("EEE d MMM yyyy")
         return format
     }()
 
     static let monthFormat: DateFormatter = {
         let format = DateFormatter()
+        format.locale = Locale(identifier: "en_GB")
         format.setLocalizedDateFormatFromTemplate("MMM")
         return format
     }()

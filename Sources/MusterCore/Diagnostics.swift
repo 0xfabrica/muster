@@ -1,5 +1,7 @@
 import Foundation
+#if os(macOS)
 import os
+#endif
 
 /// The latest things that went wrong, for a bug report: never a key, a token or what anyone
 /// wrote, only where it happened and what the service or the Mac said. Kept in memory and copied
@@ -22,13 +24,17 @@ public struct DiagnosticLog: Sendable {
         self.limit = limit
     }
 
+    #if os(macOS)
     private static let logger = Logger(subsystem: "app.muster.Muster", category: "problems")
+    #endif
 
     public mutating func record(_ area: Area, _ message: String, at date: Date = .now) {
         entries.append(Entry(date: date, area: area, message: message))
         if entries.count > limit { entries.removeFirst(entries.count - limit) }
         // A service's own error can quote the key it was handed; the clipboard report keeps the
         // text, the system log keeps only where and when.
+        #if os(macOS)
         Self.logger.error("\(area.rawValue, privacy: .public): \(message, privacy: .private)")
+        #endif
     }
 }

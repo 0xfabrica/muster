@@ -40,7 +40,7 @@ struct CalendarFeedTests {
         #expect(ics.components(separatedBy: "\r\n").allSatisfy { $0.utf8.count <= 75 })
     }
 
-    @Test func calendarReadsTheFeedOnlyAtItsSecretAddress() async throws {
+    @Test(.needsAMac) func calendarReadsTheFeedOnlyAtItsSecretAddress() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         try store.save(AppState.demo())
         let model = AppModel.offline(store: store, secrets: MemorySecrets()) { _, _ in ScriptedProvider(text: "ok") }

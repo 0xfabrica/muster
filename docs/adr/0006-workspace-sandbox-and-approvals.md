@@ -46,6 +46,10 @@ per-command profile already gives the property that matters: a model cannot chan
 outside its folder without the person seeing the exact command first. That is why full access is a
 deliberate choice per teammate, never the default.
 
+**Only on this Mac (2026-12-30).** Everything above is about a teammate that works here. In a remote
+workspace neither full access nor web trust counts: every step asks, reads included, and a teammate
+that moves loses both (ADR 0075). The fence there is the remote environment's, not this profile.
+
 **Pausing and stopping.** An approval pauses the teammate's turn on a continuation. Stopping the
 teammate answers no. Cards still waiting or running when the app quits are marked interrupted at
 the next launch.

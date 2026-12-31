@@ -66,7 +66,7 @@ public enum CrewSource {
 
     public static func read(_ url: URL) throws -> (teammates: [TeammateFile], rooms: [CrewFile.RoomCopy], source: String) {
         var isFolder: ObjCBool = false
-        FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder)
+        _ = FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder)
         if isFolder.boolValue {
             var found: [TeammateFile] = []
             var seen = Set<String>()

@@ -68,7 +68,7 @@ extension AppModel {
     ) {
         guard let agent = agent(agentID) else { return }
         cancelPushToTalk()
-        if mode != nil, let issue = desktopBrainIssue(for: agent, mode: mode) {
+        if mode != nil || !agent.destination.isLocal, let issue = desktopBrainIssue(for: agent, mode: mode) {
             pushToTalkState = .failed(reason: issue, fallbackToText: true)
             return
         }

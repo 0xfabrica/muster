@@ -1,5 +1,7 @@
-import ApplicationServices
 import Foundation
+#if os(macOS)
+import ApplicationServices
+#endif
 
 /// Reads and operates other apps on this Mac through their accessibility tree: lists open apps,
 /// describes an app's window with a ref for each control, and clicks, types or presses keys,
@@ -121,7 +123,11 @@ public struct AgentDesktop: DesktopReader {
         return nil
     }
 
+    #if os(macOS)
     public func isTrusted() -> Bool { AXIsProcessTrusted() }
+    #else
+    public func isTrusted() -> Bool { false }
+    #endif
 
     public func openApps() async throws -> [String] {
         try DesktopOutput.apps(from: await run(["list-apps"]))

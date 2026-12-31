@@ -1,6 +1,8 @@
-import AVFoundation
 import Foundation
+#if os(macOS)
+import AVFoundation
 import Speech
+#endif
 
 /// Continuous speech capture, single microphone ownership, per-segment deduplication, fast
 /// endpointing, seamless recognizer renewal and self-speech echo gating for Muster Live (ADR 0060).
@@ -569,6 +571,7 @@ struct LiveSpeechRecovery: Equatable, Sendable {
 
 // MARK: Real macOS continuous speech listener (public AVFoundation + Speech APIs)
 
+#if os(macOS)
 /// Persistent on-device speech capture for Muster Live using `AVAudioEngine` and `SFSpeechRecognizer`.
 /// Keeps the audio engine warm across recognizer renewals with a tiny rolling PCM buffer (~0.4 s)
 /// so the start of the next utterance is not clipped when rotating recognition tasks.
@@ -1152,3 +1155,4 @@ public final class ContinuousSpeechListener: LiveListening, @unchecked Sendable 
         }
     }
 }
+#endif

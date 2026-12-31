@@ -55,7 +55,7 @@ public struct ToolSpill: Sendable {
         }
         let lines = text.components(separatedBy: "\n")
         let start = min(max(offset, 1), max(lines.count, 1))
-        let end = min(start + max(limit, 1) - 1, lines.count)
+        let end = start + min(max(limit, 1) - 1, lines.count - start)
         var shown = (start...max(start, end)).map { "\($0)\t\(lines[$0 - 1])" }.joined(separator: "\n")
         if end < lines.count { shown += "\n… \(lines.count - end) more lines (read with offset \(end + 1))" }
         return shown
@@ -115,12 +115,12 @@ public enum ToolOutput {
     public static let tailLimit = 2_000
 
     public static func bounded(
-        _ text: String, tool: String, spill: ToolSpill, at date: Date = .now
+        _ text: String, tool: String, spill: ToolSpill?, at date: Date = .now
     ) -> String {
         let prepared = tool == "run_command" ? cleanCommandOutput(text) : text
         guard prepared.count > inlineLimit else { return prepared }
         // A list keeps every item with its long texts shortened, rather than its first items whole.
-        if let digest = LeanJSON.digest(prepared, limit: inlineLimit), let name = spill.save(text, tool: tool, at: date) {
+        if let spill, let digest = LeanJSON.digest(prepared, limit: inlineLimit), let name = spill.save(text, tool: tool, at: date) {
             return """
             \(digest)
 
@@ -130,6 +130,9 @@ public enum ToolOutput {
         let omitted = prepared.count - headLimit - tailLimit
         let head = String(prepared.prefix(headLimit))
         let tail = String(prepared.suffix(tailLimit))
+        guard let spill else {
+            return "\(head)\n\n[… \(omitted) characters left out; ask for a smaller part to see the rest …]\n\n\(tail)"
+        }
         guard let name = spill.save(text, tool: tool, at: date) else {
             return "\(head)\n\n[… \(omitted) characters left out; the full output could not be saved …]\n\n\(tail)"
         }

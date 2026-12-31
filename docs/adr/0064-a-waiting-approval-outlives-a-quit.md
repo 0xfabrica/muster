@@ -38,3 +38,19 @@ depth-zero approval is saved; a held handoff and a handoff's own substep still g
 "interrupted" as ADR 0055 says. So does a card for another app's
 window (ADR 0058): it approves a control in a look that no longer exists after a relaunch. The call's arguments are stored beside the card's subject in
 `state.json`, so they get the same rule as every message: no passwords, keys or card numbers.
+
+**A yes is for one destination (2026-12-30).** The record also keeps where the call was going to
+run. If the teammate works somewhere else by the time the person answers, or that workspace is gone
+or moved, the card says it did not run and no answer starts (ADR 0075). Records saved before this
+are for this Mac.
+
+**And for one folder.** On this Mac the record keeps the folder the teammate worked in. With another
+project chosen since, or the project gone, the card says it did not run. A record saved before the
+folder was kept cannot show which one it was for, so its yes does not count either, and the step has to
+be asked again.
+
+**Not in a remote workspace.** A step there is approved for a connection, which ends with the quit. Its card
+says that it did not run (ADR 0077).
+
+**On a server the step itself is kept (2026-12-30).** A card there waits with the exact step it showed, and a yes does that step without asking
+the model to call it again (ADR 0078).

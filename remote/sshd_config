@@ -1,0 +1,28 @@
+# The gateway's SSH server: one user, one key, and one thing it can do, whatever the client asks for.
+Port 2222
+HostKey /etc/muster/host_key
+AuthorizedKeysFile /etc/muster/authorized_keys
+AllowUsers muster
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+DisableForwarding yes
+AllowTcpForwarding no
+AllowStreamLocalForwarding no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+PermitTTY no
+PermitUserRC no
+PermitUserEnvironment no
+ForceCommand /usr/bin/python3 -I -B /opt/muster/workspace.py relay
+MaxAuthTries 2
+MaxSessions 1
+MaxStartups 4:50:8
+LoginGraceTime 10
+ClientAliveInterval 15
+ClientAliveCountMax 2
+PidFile none
+LogLevel VERBOSE

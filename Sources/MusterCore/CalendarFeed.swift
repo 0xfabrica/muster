@@ -1,5 +1,7 @@
 import Foundation
+#if os(macOS)
 import Network
+#endif
 
 /// The routines as a calendar the person subscribes to: each daily routine an event that repeats
 /// on its days, each wake-up a single event. Paused routines stay out, and so do repeats every few
@@ -93,6 +95,7 @@ public enum RoutineCalendar {
     }
 }
 
+#if os(macOS)
 /// Serves one calendar at a secret path on 127.0.0.1, for Calendar to subscribe to while Muster
 /// runs. Nothing is reachable from another machine; every other path is a 404.
 public final class CalendarFeedServer: @unchecked Sendable {
@@ -161,3 +164,4 @@ public final class CalendarFeedServer: @unchecked Sendable {
         }
     }
 }
+#endif

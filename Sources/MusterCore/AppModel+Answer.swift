@@ -1,19 +1,24 @@
 import Foundation
 
 extension AppModel {
-    /// One answer keeps its original authority even if a panel clears or replaces the mode.
+    /// One answer keeps its original authority even if a panel clears or replaces the mode, and
+    /// acts where it started: a teammate pointed somewhere else has a new scope (ADR 0075).
     struct AnswerScope: Equatable, Sendable {
         let agentID: UUID
         let mode: DesktopMode?
         let generation: UInt64
+        let destination: Destination
     }
 
     func answerScope(for id: UUID) -> AnswerScope {
-        AnswerScope(agentID: id, mode: desktopModes[id], generation: desktopGenerations[id] ?? 0)
+        AnswerScope(
+            agentID: id, mode: desktopModes[id], generation: desktopGenerations[id] ?? 0,
+            destination: agent(id)?.destination ?? .local
+        )
     }
 
     func canContinue(_ scope: AnswerScope) -> Bool {
-        !Task.isCancelled && scope == answerScope(for: scope.agentID)
+        !Task.isCancelled && !haltedAgents.contains(scope.agentID) && scope == answerScope(for: scope.agentID)
     }
 
     /// Runs one teammate until it has answered its conversation: streams text, carries out the
@@ -23,10 +28,15 @@ extension AppModel {
         await respond(in: answerScope(for: agentID), depth: depth)
     }
 
-    func respond(in scope: AnswerScope, depth: Int, kickoff: String? = nil) async -> String {
+    func respond(
+        in scope: AnswerScope, depth: Int, kickoff: String? = nil, carriedTurns: [ChatTurn] = [], omittingCards: Set<UUID> = []
+    ) async -> String {
+        // What was written meanwhile is in the conversation, and is read when the work goes on.
+        if depth == 0, haltedAgents.contains(scope.agentID) { steering[scope.agentID] = nil }
         guard canContinue(scope) else { return "" }
         let agentID = scope.agentID
         guard let agent = answeringAgent(agentID) else { return "" }
+        if depth == 0 { openRun(for: agentID) }
         // The asked teammate starts a timeline; one handed work adds to its asker's (ADR 0046).
         let timelineID: UUID
         if depth > 0, let asker = currentTimeline[agentID] {
@@ -43,35 +53,29 @@ extension AppModel {
         }
         await waitForKeys()
         if !canContinue(scope) { return "" }
+        let isLocal = scope.destination.isLocal
+        if let problem = destinationProblem(of: agentID)?.localizedDescription
+            ?? (DestinationPolicy.allows(brain: agent.providerID, on: scope.destination) ? nil : Self.localBrainAway) {
+            return refuse(problem, agentID, depth: depth)
+        }
         guard let config = provider(agent.providerID) else {
-            let notice = ChatMessage(role: .assistant, content: "", isError: true)
-            append(notice, to: agentID)
-            fail(notice.id, agentID, "This teammate has no provider. Pick one in its settings.")
-            return ""
+            return refuse("This teammate has no provider. Pick one in its settings.", agentID, depth: depth)
         }
         if needsKey(agent) {
-            let notice = ChatMessage(role: .assistant, content: "", isError: true)
-            append(notice, to: agentID)
-            fail(notice.id, agentID, "\(agent.name) needs your \(config.name) key. Add it in Settings (⌘,).")
-            return ""
+            return refuse("\(agent.name) needs your \(config.name) key. Add it in Settings (⌘,).", agentID, depth: depth)
         }
         if config.id == ChatGPTPlan.providerID, rest.chatGPT?.isSignedIn != true {
-            let notice = ChatMessage(role: .assistant, content: "", isError: true)
-            append(notice, to: agentID)
-            fail(notice.id, agentID, "Sign in to your ChatGPT plan in Settings.")
-            return ""
+            return refuse("Sign in to your ChatGPT plan in Settings.", agentID, depth: depth)
         }
         let access = toolAccess(for: agent)
         // A queued request can outlive a brain change. Recheck before any tool or provider runs.
         if let mode = scope.mode, let issue = desktopBrainIssue(for: agent, mode: mode) {
-            let notice = ChatMessage(role: .assistant, content: "", isError: true)
-            append(notice, to: agentID)
-            fail(notice.id, agentID, issue)
-            save()
-            return ""
+            return refuse(issue, agentID, depth: depth)
         }
-        if scope.mode?.allowsMutation != false, !offersTools(to: agent), agent.daytonaEnabled,
+        if isLocal, scope.mode?.allowsMutation != false, !offersTools(to: agent), agent.daytonaEnabled,
            let platform = pendingDaytonaSetupPlatform(for: agentID) {
+            // This answers what waited. What arrives while its card waits is for the next answer.
+            if depth == 0 { steering[agentID] = nil }
             let result = await createDaytonaComputer(for: agent, platform: platform)
             append(ChatMessage(role: .assistant, content: result), to: agentID)
             save()
@@ -96,20 +100,16 @@ extension AppModel {
             if let current = await resolveOpenCodeModel(for: config, selected: agent.model, updating: agent) {
                 brainModel = current
             } else {
-                let notice = ChatMessage(role: .assistant, content: "", isError: true)
-                append(notice, to: agentID)
-                fail(notice.id, agentID, "OpenCode did not list an active free model. Sign in to OpenCode and try again.")
-                save()
-                return ""
+                return refuse("OpenCode did not list an active free model. Sign in to OpenCode and try again.", agentID, depth: depth)
             }
         }
         var brainName = config.name
         var onBackup = false
-        let canHandOff = depth < Self.maxHandoffDepth && rest.agents.count > 1
+        let canHandOff = isLocal && depth < Self.maxHandoffDepth && rest.agents.count > 1
         // Start connectors and advertise Muster tools only when this brain uses Muster's harness.
         let lent = depth == 0 ? lentConnectors.removeValue(forKey: agentID) ?? [] : []
         let connectorToolset: ConnectorToolset
-        if access == .muster {
+        if isLocal, access == .muster {
             connectorToolset = await toolset(for: agent, lent: lent)
         } else {
             connectorToolset = .empty
@@ -121,12 +121,12 @@ extension AppModel {
         let hasGitProject = agent.projectURL.map(Git.isRepository) == true
         // Rare tools wait by name until the teammate loads them with tool_search (ADR 0040).
         // An explicit desktop request needs the permitted desktop tools on the first round.
-        let desktopTools = rest.computerUse && !isDryRun ? Self.computerTools : []
+        let desktopTools = isLocal && rest.computerUse && !isDryRun ? Self.computerTools : []
         let canOfferComputerMode = access == .muster && !isDryRun && !inComputerMode
             && rest.computerUse && hasComputerUseModel(agent)
         let offersFullLiveTools = depth == 0 && !isDryRun && isFullLiveDriveAuthorizedForActiveRun(agentID: agentID, scope: scope)
         let fullLiveTurnTools = offersFullLiveTools ? Self.fullLiveTools : []
-        let rare = access == .muster && !isDryRun && !inComputerMode
+        let rare = isLocal && access == .muster && !isDryRun && !inComputerMode
             ? macAppTools + (scope.mode == nil ? desktopTools : []) + (rest.computerUse ? Self.vaultTools : []) + Self.dataTools + Self.voiceTools + imageTools()
                 + Self.scratchpadTools
                 + (depth == 0 && !hasGitProject ? [Self.shipPRTool] : [])
@@ -139,13 +139,15 @@ extension AppModel {
             : []
         deferredCatalog[agentID] = deferred
         // A window that has dropped messages: the model can search and read them back (ADR 0062).
-        let hasHiddenHistory = !inComputerMode && (
+        let hasHiddenHistory = isLocal && !inComputerMode && (
             ConversationHistory.hasHiddenMessages(conversations.conversation(for: agentID).messages)
                 || roomsOnly.contains { room in
                     room.memberIDs.contains(agentID) && ConversationHistory.hasHiddenMessages(room.messages)
                 }
         )
-        let fullAlways: [ToolSpec] = inComputerMode
+        let fullAlways: [ToolSpec] = !isLocal
+            ? (isServer ? Self.serverTools(for: agent) : Self.remoteTools(for: agent))
+            : inComputerMode
             ? Self.computerTools
             : access == .muster
             ? Self.workspaceTools(for: agent) + Self.jobTools + [Self.planTool, Self.readOutputTool]
@@ -170,7 +172,9 @@ extension AppModel {
         // send, or stall on an approval card (ADR 0056). During Guide/Preview, only read-only
         // desktop and workspace tools are offered (ADR 0058).
         let always: [ToolSpec] = {
-            var list = isDryRun ? fullAlways.filter(\.mayRunInParallel) : fullAlways
+            // On a server a rehearsal reads in its workspace. On a Mac it has nothing away from it.
+            var list = !isDryRun ? fullAlways
+                : fullAlways.filter { $0.mayRunInParallel || (isServer && DestinationPolicy.remoteReads.contains($0.name)) }
             if let mode = scope.mode, !mode.allowsMutation {
                 list = list.filter {
                     DesktopPolicy.isToolAllowedInMode($0.name, isConnector: connectorToolset.mapping[$0.name] != nil, mode: mode)
@@ -192,7 +196,9 @@ extension AppModel {
         let instructions = systemPrompt(
             for: agent, canHandOff: canHandOff, connectorNotes: connectorToolset.notes, access: access
         )
-        var turns = historyConversation.turns(instructions: instructions, names: teammateNames)
+        let shownIDs = historyConversation.shownIDs
+        let omittedCards = depth == 0 ? omittingCards.union(omittedCardIDs(for: agentID, showing: shownIDs)) : []
+        var turns = historyConversation.turns(instructions: instructions, names: teammateNames, omittingCards: omittedCards)
         // Short earlier history is kept whole when it fits a small share of the window, instead of
         // dropping messages that could be read for free (ADR 0062).
         if hasHiddenHistory {
@@ -241,6 +247,14 @@ extension AppModel {
             turns[0].content = (system.content ?? "") + "\n\n" + advertised
         }
         Self.insertContext(recallPrompt(for: agent, in: nil), into: &turns)
+        // What became of its steps, when the conversation does not say (ADR 0078).
+        var told: Set<ServerNotice> = []
+        var shownByCard: Set<ServerNotice> = []
+        var recheckShown = false
+        if depth == 0 {
+            turns += news(for: agentID, showing: shownIDs, told: &told, shownByCard: &shownByCard)
+            turns += carriedTurns
+        }
         // A plan outlives the message window: the model reads it at the start of every step.
         if let plan = Plan.latest(in: conversations.conversation(for: agentID).messages) {
             turns.append(ChatTurn(role: .user, content: "[Muster harness] \(plan.standing)"))
@@ -272,7 +286,7 @@ extension AppModel {
         let check = project.flatMap { ProjectCheck.command(in: $0) }
         let kind: UsageKind = depth > 0 ? .handoff
             : conversations.conversation(for: agentID).messages.last(where: { $0.role == .user })?.routineID != nil ? .routine : .chat
-        let budget = project == nil ? Self.chatRounds : Self.projectRounds
+        let budget = isLocal && project == nil ? Self.chatRounds : Self.projectRounds
         let automaticContinuations = kind == .routine ? 0 : Self.automaticContinuationCount
         let maximumRounds = budget * (1 + automaticContinuations)
         let automaticSteps = maximumRounds - budget
@@ -305,6 +319,11 @@ extension AppModel {
             // A background job that ended since the last step says so without being asked.
             if let ended = jobNotices.removeValue(forKey: agentID) {
                 turns += ended.map { ChatTurn(role: .user, content: "[Muster harness] \($0)") }
+            }
+            if depth == 0 {
+                if let readJobs = jobOutputRead.removeValue(forKey: agentID) { told.formUnion(readJobs.map(ServerNotice.job)) }
+                turns += news(for: agentID, showing: recheckShown ? Set() : nil, told: &told, shownByCard: &shownByCard)
+                recheckShown = false
             }
             // Make room before the provider would refuse, not after (ADR 0039).
             if let refusal = fitContext(&turns, tools: tools, model: brainModel, agentID: agentID, fixes: &fixes) {
@@ -358,6 +377,9 @@ extension AppModel {
                     turns[index].transientImageTakeoverEpoch = nil
                 }
             }
+            let heard: Set<ServerNotice> = depth == 0
+                ? heard(told, in: turns, by: agentID).union(fixes.compacted || compacted ? [] : shownByCard)
+                : []
             let makeup = PromptMakeup.measure(turns: turns, tools: tools)
             let brainSpan = timelines.open(
                 .brain, in: timelineID, agentID: agentID, depth: depth,
@@ -406,6 +428,7 @@ extension AppModel {
                     }
                 }
                 settleLive()
+                delivered(heard, to: agentID)
                 thinking[reply.id] = nil
                 timelines.close(brainSpan, in: timelineID, at: clock())
                 // Clear transient desktop capture bytes immediately after the authorized provider reads them (Phase 5).
@@ -453,6 +476,11 @@ extension AppModel {
                     contextAnchor[agentID] = nil
                     removeIfEmpty(reply.id, in: agentID)
                     turns = Self.compacted(turns)
+                    // Keep only what survived compaction in `told`, so nothing kept is duplicated and anything dropped
+                    // is re-added on the next iteration.
+                    told = self.heard(told, in: turns, by: agentID)
+                    shownByCard = []
+                    recheckShown = true
                     // The digest can drop the plan card; the standing line is what keeps the shape.
                     if !turns.contains(where: { $0.content?.contains("[My plan:") == true }),
                        let plan = Plan.latest(in: conversations.conversation(for: agentID).messages) {
@@ -466,7 +494,7 @@ extension AppModel {
                     onBackup = true
                     contextAnchor[agentID] = nil
                     removeIfEmpty(reply.id, in: agentID)
-                    let reason = problem.message(provider: brainName, model: ModelName.display(brainModel), detail: error.localizedDescription)
+                    let reason = problem.message(provider: brainName, model: ModelName.display(brainModel), detail: redactedSecrets(error.localizedDescription))
                     var backupModel = backup.model
                     if backup.config.id == LocalBrain.openCode.providerID, LocalBrain.isOpenCodeFreeSelection(backupModel),
                        let resolved = await resolveOpenCodeModel(for: backup.config, selected: backupModel, updating: nil) {
@@ -493,7 +521,7 @@ extension AppModel {
                     continue
                 }
                 fail(reply.id, agentID, problem.message(
-                    provider: brainName, model: ModelName.display(brainModel), detail: error.localizedDescription
+                    provider: brainName, model: ModelName.display(brainModel), detail: redactedSecrets(error.localizedDescription)
                 ))
                 return written
             }
@@ -568,7 +596,7 @@ extension AppModel {
                 // out the middle of the window and spill stale refs.
                 let shown = (call.name == "read_output" || call.name == "look_at_app")
                     ? result.text
-                    : ToolOutput.bounded(result.text, tool: call.name, spill: spillStore(for: agent.id))
+                    : ToolOutput.bounded(result.text, tool: call.name, spill: isLocal ? spillStore(for: agent.id) : nil)
                 // Attach transient capture images ONLY for the exact consented, vision-capable provider
                 // configuration (stable ID + endpoint host + name; never on backup failover or non-vision
                 // providers; never persisted to ChatMessage).
@@ -738,6 +766,16 @@ extension AppModel {
                     : "\(firstLine)\n[Superseded by newer window observation.]"
             }
         }
+    }
+
+    /// Ends an answer before any brain is asked, with the reason in the chat. The reason answers what
+    /// waited too: whoever runs a teammate calls `respond` again while something waits, so a refusal
+    /// that left it there would be repeated for ever. Every early way out goes through here.
+    private func refuse(_ reason: String, _ agentID: UUID, depth: Int) -> String {
+        if depth == 0 { steering[agentID] = nil }
+        append(ChatMessage(role: .assistant, content: reason, isError: true), to: agentID)
+        save()
+        return ""
     }
 
     private func appendText(_ delta: String, to id: UUID, _ agentID: UUID) {

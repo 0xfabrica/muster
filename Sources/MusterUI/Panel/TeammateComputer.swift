@@ -34,6 +34,7 @@ struct TeammateComputer: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                RemotePlaceSection(agent: agent)
                 if let computer {
                     assigned(computer)
                 } else {

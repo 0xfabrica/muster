@@ -136,7 +136,7 @@ struct HarnessV2Tests {
     // MARK: - End-to-end harness behavior
 
     @MainActor
-    @Test func failingProjectCheckDoesNotSilenceTheVerificationNudge() async throws {
+    @Test(.needsAMac) func failingProjectCheckDoesNotSilenceTheVerificationNudge() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let project = try folder("broken-swift")
         try "// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(name: \"Broken\")\n"

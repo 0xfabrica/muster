@@ -1,11 +1,13 @@
+import Foundation
+#if os(macOS)
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 @preconcurrency import AVFoundation
 import CoreGraphics
-import Foundation
 @preconcurrency import SoundAnalysis
 import Vision
+#endif
 
 /// Clean-room Full Live / Drive primitives (Spec 0006, ADR 0061):
 /// - Real CoreGraphics `CGEvent` physical input sink with `eventSourceUserData` synthetic tagging
@@ -105,6 +107,7 @@ public enum LiveSecureFieldDetector {
     /// alone: web pages often hide the focused field from Accessibility. Labels only count on text
     /// fields, so a focused "Forgot password?" link does not pause anything.
     public static func isSecure(focus: Focus?, secureInputOn: Bool) -> Bool {
+#if os(macOS)
         if secureInputOn { return true }
         guard let focus else { return false }
         let isText = textRoles.contains(focus.role)
@@ -114,13 +117,22 @@ public enum LiveSecureFieldDetector {
             description: isText ? focus.description : nil,
             placeholder: isText ? focus.placeholder : nil
         )
+#else
+        // Nothing can be looked at here, so nothing counts as safe to type in.
+        true
+#endif
     }
 
     static func isFocused(in processID: pid_t?) -> Bool {
+#if os(macOS)
         if IsSecureEventInputEnabled() { return true }
         return isSecure(focus: processID.flatMap(focus(in:)), secureInputOn: false)
+#else
+        false
+#endif
     }
 
+#if os(macOS)
     private static func focus(in processID: pid_t) -> Focus? {
         // Drive never types in Muster, and asking our own process would wait on this thread.
         guard processID > 0, processID != ProcessInfo.processInfo.processIdentifier, AXIsProcessTrusted() else { return nil }
@@ -137,6 +149,7 @@ public enum LiveSecureFieldDetector {
             placeholder: SystemAXBridge.axString(element, attribute: kAXPlaceholderValueAttribute as CFString)
         )
     }
+#endif
 }
 
 // MARK: Terminals
@@ -169,6 +182,7 @@ public enum DriveSelfProtection {
     static let refusal = "Drive never acts on Muster itself. Only the person can use Muster's windows; open the app you need first."
 
     @MainActor public static func isOwnWindow(x: Double, y: Double) -> Bool {
+#if os(macOS)
         guard let app = NSApp, let primary = NSScreen.screens.first else { return false }
         let point = NSPoint(x: x, y: primary.frame.height - y)
         // The topmost window that would take the click, looking through our click-through overlays
@@ -181,10 +195,17 @@ public enum DriveSelfProtection {
             above = number
         }
         return false
+#else
+        false
+#endif
     }
 
     @MainActor public static func hasKeyWindow() -> Bool {
+#if os(macOS)
         NSApp?.keyWindow != nil
+#else
+        false
+#endif
     }
 
     static func isMuster(_ app: DesktopAppInstance?) -> Bool {
@@ -403,6 +424,7 @@ struct DriveClickCounter: Equatable, Sendable {
     var current: Int64 { max(1, count) }
 }
 
+#if os(macOS)
 /// Real physical macOS pointer/keyboard sink backed by `CoreGraphics.CGEvent`.
 /// Stamps EVERY posted `CGEvent` with `DriveSyntheticEventTag.musterMagic` in
 /// `CGEventField.eventSourceUserData` so `DriveKillSwitchMonitor` distinguishes Muster's own
@@ -571,6 +593,7 @@ public final class CGEventDriveInputSink: DriveInputSink, @unchecked Sendable {
         }
     }
 }
+#endif
 
 // MARK: Instant zero-model local Full Live desktop commands (Spanish & English)
 
@@ -832,11 +855,14 @@ public struct LiveArmedAction: Equatable, Sendable, Identifiable {
 // MARK: On-device SoundAnalysis finger-snap trigger detector
 
 public protocol LiveSoundTriggerDetecting: AnyObject, Sendable {
+    #if os(macOS)
     func start(format: AVAudioFormat, onDetection: @escaping @Sendable (LiveTriggerDetection) -> Void) throws
     func analyze(buffer: AVAudioPCMBuffer, at time: AVAudioTime)
+    #endif
     func stop()
 }
 
+#if os(macOS)
 /// On-device Apple `SoundAnalysis` classifier detecting `finger_snapping` locally on the Mac
 /// with confidence gating and cooldown so background speech does not false-trigger (ADR 0061).
 public final class SoundAnalysisSnapDetector: NSObject, LiveSoundTriggerDetecting, SNResultsObserving, @unchecked Sendable {
@@ -909,6 +935,7 @@ public final class SoundAnalysisSnapDetector: NSObject, LiveSoundTriggerDetectin
         // SoundAnalysis transient failure stays silent and fail-closed.
     }
 }
+#endif
 
 // MARK: On-device Vision hand-pose gesture classifier
 
@@ -982,6 +1009,7 @@ public enum LiveHandGestureClassifier {
         return nil
     }
 
+#if os(macOS)
     /// Runs Apple's on-device `VNDetectHumanHandPoseRequest` on an ephemeral `CGImage`.
     public static func detect(in cgImage: CGImage, minConfidence: Double = 0.7) -> LiveTriggerDetection? {
         let request = VNDetectHumanHandPoseRequest()
@@ -1025,4 +1053,5 @@ public enum LiveHandGestureClassifier {
             return nil
         }
     }
+#endif
 }

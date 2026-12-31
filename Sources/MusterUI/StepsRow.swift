@@ -43,7 +43,7 @@ struct StepsRow: View {
     private var doing: String? {
         guard isLive, let step = activities.last(where: { $0.status == .running }) else { return nil }
         return switch step.kind {
-        case .command: Activity.command(step.subject, shownIn: model.workspace(for: agentID).root)
+        case .command: model.localWorkspace(for: agentID).map { Activity.command(step.subject, shownIn: $0.root) } ?? step.subject
         case .web: step.subject
         default: step.present
         }

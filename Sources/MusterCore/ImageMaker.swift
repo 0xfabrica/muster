@@ -1,6 +1,8 @@
 import Foundation
+#if os(macOS)
 import ImageIO
 import UniformTypeIdentifiers
+#endif
 
 /// The picture model a key the person already saved can use (ADR 0073).
 public enum ImageMaker: String, CaseIterable, Sendable {
@@ -160,11 +162,17 @@ public struct ReceivedMedia: Equatable, Sendable {
     /// calls itself a picture is not saved.
     var fileExtension: String? {
         guard !data.isEmpty, data.count <= Self.largest else { return nil }
+        let head = [UInt8](data.prefix(12))
+        #if os(macOS)
         if let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
            let type = CGImageSourceGetType(source) {
             return UTType(type as String)?.preferredFilenameExtension.map { $0 == "jpeg" ? "jpg" : $0 }
         }
-        let head = [UInt8](data.prefix(12))
+        #else
+        if head.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "png" }
+        if head.starts(with: [0xFF, 0xD8, 0xFF]) { return "jpg" }
+        if head.starts(with: "GIF8".utf8) { return "gif" }
+        #endif
         if head.count == 12, head[4...7].elementsEqual("ftyp".utf8) {
             return mediaType.hasPrefix("audio/") ? "m4a" : head[8...9].elementsEqual("qt".utf8) ? "mov" : "mp4"
         }

@@ -971,6 +971,12 @@ extension Theme {
         static let fade: CGFloat = 14
     }
 
+    /// Steps in a remote workspace.
+    enum Remote {
+        /// Room for the exact text of a step that is too long to show at once.
+        static let exactHeight: CGFloat = 240
+    }
+
     enum Render {
         static let radius: CGFloat = 12
         static let action: CGFloat = 26

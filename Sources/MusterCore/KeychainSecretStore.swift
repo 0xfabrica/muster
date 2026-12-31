@@ -1,5 +1,7 @@
 import Foundation
+#if os(macOS)
 import Security
+#endif
 
 /// The Keychain's own calls, one item at a time, so the store above them can be tested without
 /// touching the person's Keychain.
@@ -14,6 +16,7 @@ protocol KeychainItems: Sendable {
     func accounts() throws -> [String]
 }
 
+#if os(macOS)
 struct KeychainError: LocalizedError, Equatable {
     let status: OSStatus
 
@@ -207,3 +210,4 @@ public final class KeychainSecretStore: SecretStore, @unchecked Sendable {
         shared = after
     }
 }
+#endif

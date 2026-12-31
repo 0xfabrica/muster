@@ -317,6 +317,13 @@ extension AppModel {
     /// the agreed fixes with its full coding harness, switching the window to that teammate.
     public func handOffRoomFixes(_ roomID: UUID, to targetID: UUID) {
         guard let room = room(roomID), let target = agent(targetID) else { return }
+        guard target.destination.isLocal else {
+            updateRoom(roomID) {
+                $0.messages.append(ChatMessage(role: .assistant, content: Self.roomAway(target), createdAt: clock(), isError: true, author: targetID))
+            }
+            save()
+            return
+        }
         // Attach the room's shared repo if the teammate doesn't have a project folder yet.
         if target.project == nil, let project = room.projectURL {
             setProject(project, for: targetID)
@@ -444,6 +451,14 @@ extension AppModel {
             roomActiveLines[roomID]?.remove(lineID)
             roomWriters[roomID]?.removeAll { $0 == agentID }
             roomLineActivity[lineID] = nil
+        }
+        // A room shares this Mac's project and passes the floor to teammates that act here.
+        guard agent.destination.isLocal else {
+            updateRoomMessage(lineID, in: roomID) {
+                $0.content = Self.roomAway(agent)
+                $0.isError = true
+            }
+            return ""
         }
         // The line is on screen with its typing dots while a Keychain dialog, if any, is answered.
         await waitForKeys()
@@ -652,7 +667,7 @@ extension AppModel {
             if Task.isCancelled { return "" }
             updateRoomMessage(lineID, in: roomID) { message in
                 if message.content.isEmpty {
-                    message.content = error.localizedDescription
+                    message.content = redactedSecrets(error.localizedDescription)
                     message.isError = true
                 }
             }

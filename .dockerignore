@@ -1,0 +1,7 @@
+# Images are built from these and nothing else that is around.
+*
+!Package.swift
+!Sources
+!Tests
+!server
+!remote

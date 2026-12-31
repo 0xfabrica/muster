@@ -300,7 +300,7 @@ extension AppModel {
 
     /// A free name in the teammate's Attachments folder: "report.csv", then "report 2.csv".
     private func attachmentURL(named original: String, for agentID: UUID) throws -> URL {
-        let space = workspace(for: agentID)
+        guard let space = localWorkspace(for: agentID) else { throw DestinationError.localFiles }
         try space.prepare()
         let folder = try space.resolve("Attachments")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -319,7 +319,7 @@ extension AppModel {
     public func teamFiles(limit: Int = 200) -> [(agentID: UUID, path: String)] {
         var files: [(agentID: UUID, path: String, date: Date)] = []
         for agent in agents {
-            let root = workspace(for: agent.id).root.standardizedFileURL
+            guard let root = localWorkspace(for: agent.id)?.root.standardizedFileURL else { continue }
             for url in recentFiles(of: agent.id, limit: limit) {
                 let path = url.standardizedFileURL.path.replacingOccurrences(of: root.path + "/", with: "")
                 let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
@@ -333,7 +333,7 @@ extension AppModel {
     /// mentioned teammates. Nil when there is nothing to add.
     /// Where a file reference lives on disk, if it is still there.
     public func fileURL(for reference: Reference) -> URL? {
-        guard case let .file(owner, path) = reference, let url = try? workspace(for: owner).resolve(path),
+        guard case let .file(owner, path) = reference, let url = try? localWorkspace(for: owner)?.resolve(path),
               FileManager.default.fileExists(atPath: url.path) else { return nil }
         return url
     }
@@ -346,7 +346,7 @@ extension AppModel {
                 // Shown to the model, or named, when the turn is built (`showPictures`).
                 continue
             case let .file(owner, path):
-                guard let whole = try? workspace(for: owner).read(path, limit: Self.attachmentLimit * 4) else { continue }
+                guard let whole = try? localWorkspace(for: owner)?.read(path, limit: Self.attachmentLimit * 4) else { continue }
                 let text = Retention.headTail(whole, limit: Self.attachmentLimit)
                 let name = agent(owner)?.name ?? "Workspace"
                 parts.append("Attached file \(name)/\(path):\n```\n\(text)\n```")
@@ -355,7 +355,7 @@ extension AppModel {
                 parts.append("\(userName) loaded the skill \(skill.name) for this message. Follow it:\n\(text)")
             case let .teammate(id):
                 // In a room the mention already passes the floor; in a chat it asks for a handoff.
-                guard let agentID, id != agentID, let mentioned = agent(id) else { continue }
+                guard let agentID, id != agentID, let mentioned = agent(id), worksOnThisMac(agentID), worksOnThisMac(id) else { continue }
                 parts.append("\(userName) mentions \(mentioned.name); ask them with ask_teammate if they can help.")
             case .connector, .slashCommand:
                 continue

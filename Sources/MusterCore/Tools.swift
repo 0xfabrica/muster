@@ -1,5 +1,7 @@
 import Foundation
+#if os(macOS)
 import os
+#endif
 
 /// A teammate's own folder. File tools can only reach inside it, whatever path the model sends.
 public struct Workspace: Sendable {
@@ -71,7 +73,7 @@ public struct Workspace: Sendable {
         return text.count > limit ? String(text.prefix(limit)) + "\n… (cut at \(limit) characters)" : text
     }
 
-    /// Lines `offset` to `offset + limit` of a file, numbered and tab-separated, the way a coding
+    /// Up to `limit` lines starting at `offset` of a file, numbered and tab-separated, the way a coding
     /// harness shows source. The numbers are for talking about the code, not part of it.
     public func readSlice(_ path: String, offset: Int = 1, limit: Int = 400) throws -> String {
         let file = try resolve(path)
@@ -79,6 +81,10 @@ public struct Workspace: Sendable {
         guard let text = String(data: try Data(contentsOf: file), encoding: .utf8) else {
             throw WorkspaceError.notText(path)
         }
+        return Self.slice(text, offset: offset, limit: limit)
+    }
+
+    static func slice(_ text: String, offset: Int, limit: Int) -> String {
         let lines = text.components(separatedBy: "\n")
         let count = text.isEmpty ? 0 : lines.count
         guard count > 0 else { return "(empty file)" }
@@ -86,7 +92,7 @@ public struct Workspace: Sendable {
             return "(the file has \(count) lines; offset \(offset) is past its end)"
         }
         let start = max(offset, 1)
-        let end = min(start + max(limit, 1) - 1, count)
+        let end = start + min(max(limit, 1) - 1, count - start)
         var shown = (start...end).map { String(format: "%5d\t%@", $0, lines[$0 - 1]) }.joined(separator: "\n")
         if end < count { shown += "\n… \(count - end) more lines (read with offset \(end + 1))" }
         return shown
@@ -121,7 +127,7 @@ extension Workspace {
     ]
 
     /// One replacement inside a multi-edit `edit_file` call.
-    public struct TextEdit: Decodable, Equatable, Sendable {
+    public struct TextEdit: Codable, Equatable, Sendable {
         public var old_text: String
         public var new_text: String
         public var replace_all: Bool?
@@ -147,6 +153,13 @@ extension Workspace {
         let file = try writable(path)
         guard FileManager.default.fileExists(atPath: file.path) else { throw WorkspaceError.notFound(path) }
         guard let original = String(data: try Data(contentsOf: file), encoding: .utf8) else { throw WorkspaceError.notText(path) }
+        let (text, result) = try Self.applying(edits, to: original, path: path)
+        try Data(text.utf8).write(to: file, options: .atomic)
+        return result
+    }
+
+    /// The text after every edit, one on top of the other, or the first problem and nothing.
+    static func applying(_ edits: [TextEdit], to original: String, path: String) throws -> (text: String, result: EditResult) {
         guard !edits.isEmpty else { throw WorkspaceError.noMatch(path) }
 
         var working = original
@@ -185,8 +198,7 @@ extension Workspace {
             working = next
         }
 
-        try Data(working.utf8).write(to: file, options: .atomic)
-        return EditResult(places: totalPlaces, line: firstLine ?? 1, removed: firstRemoved, added: firstAdded)
+        return (working, EditResult(places: totalPlaces, line: firstLine ?? 1, removed: firstRemoved, added: firstAdded))
     }
 
     /// When an exact edit match fails, locates the closest trimmed line so the model can fix
@@ -585,10 +597,13 @@ public enum CommandRunner {
     /// fence) and when `sandbox-exec` is gone (nothing is).
     public static var sandboxIsAvailable: Bool { sandboxState == .available }
 
+    #if os(macOS)
     private static let logger = Logger(subsystem: "app.muster.Muster", category: "sandbox")
+    #endif
     private static let sandboxExecutable = "/usr/bin/sandbox-exec"
 
     private static func probeSandbox() -> SandboxState {
+#if os(macOS)
         guard FileManager.default.isExecutableFile(atPath: sandboxExecutable) else {
             logger.error("The command sandbox is unavailable: \(sandboxExecutable, privacy: .public) is missing, so fenced commands will not run.")
             return .unavailable
@@ -616,6 +631,11 @@ public enum CommandRunner {
             logger.error("The command sandbox is unavailable: probing \(sandboxExecutable, privacy: .public) exited \(probe.terminationStatus).")
             return .unavailable
         }
+#else
+        // Muster's fence is macOS's. Without it a fenced command is refused, and a server runs none of its own:
+        // they go to a workspace (ADR 0078).
+        .unavailable
+#endif
     }
 
     /// Runs a shell command with the fence: Muster's profile when it can be applied, the outer
@@ -793,7 +813,7 @@ final class OutputBuffer: @unchecked Sendable {
         keepsTail = true
         cap = file.cap
         try? FileManager.default.createDirectory(at: file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: file.url.path, contents: nil)
+        _ = FileManager.default.createFile(atPath: file.url.path, contents: nil)
         handle = try? FileHandle(forWritingTo: file.url)
     }
 

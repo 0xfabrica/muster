@@ -234,7 +234,7 @@ struct TeammateOverview: View {
     }
 
     private func openWorkspace() {
-        let space = model.workspace(for: agent.id)
+        guard let space = model.localWorkspace(for: agent.id) else { return }
         try? space.prepare()
         NSWorkspace.shared.open(space.root)
     }

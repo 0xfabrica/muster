@@ -374,7 +374,7 @@ private struct IslandList: View {
                     IslandRow(update: update, line: pending.map { reason(of: $0.activity) } ?? update.line, lines: only == nil ? 1 : 3, onOpen: { onOpen(update) },
                               onStop: update.state == .working && update.roomID == nil ? { model.stop(update.agentID) } : nil)
                     if let pending {
-                        IslandApproval(activity: pending.activity) { model.resolveApproval(pending.id, approve: $0) }
+                        IslandApproval(activity: pending.activity) { model.answerApproval(pending.id, of: update.agentID, approve: $0) }
                     }
                 }
             }
@@ -570,6 +570,7 @@ private struct IslandApproval: View {
         if let consent = activity.desktopConsent, consent.purpose == .sendCaptureToProvider {
             return "Send"
         }
+        if activity.remote != nil { return "Review" }
         if activity.kind == .picture { return "Make" }
         return [.command, .operate, .fillLogin, .fillCard, .fillAddress].contains(activity.kind) ? "Run" : "Allow"
     }

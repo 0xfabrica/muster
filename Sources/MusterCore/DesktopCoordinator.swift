@@ -1,5 +1,7 @@
-import ApplicationServices
 import Foundation
+#if os(macOS)
+import ApplicationServices
+#endif
 
 /// Single coordinator for all desktop sessions and native Accessibility Background actions
 /// (Phase 4, ADR 0058). Serializes conflicting work per window (locking the app when scope is
@@ -31,6 +33,7 @@ public extension AXActionBridge {
     }
 }
 
+#if os(macOS)
 /// Real macOS Accessibility Background action implementation (`AXPress` and `kAXValueAttribute`).
 /// Binds strictly to the target window and a unique stable control identity, revalidates sensitivity
 /// and cancellation right before dispatch, and NEVER marks `effectVerified = true` solely from an
@@ -220,6 +223,7 @@ public struct SystemAXActionBridge: AXActionBridge {
         }
     }
 }
+#endif
 
 /// Native Accessibility Background executor supporting ONLY AX press and editable AX value edits.
 /// Rejects shortcuts and any action requiring physical input or focus changes (Phase 4).

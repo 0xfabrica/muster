@@ -1,4 +1,5 @@
 import Foundation
+#if os(macOS)
 import Network
 
 /// A one-shot web server on 127.0.0.1 that catches the browser coming back from a sign-in
@@ -115,6 +116,7 @@ public final class LoopbackReceiver: @unchecked Sendable {
         }
     }
 }
+#endif
 
 /// True the first time it is asked, false after.
 final class Once: @unchecked Sendable {

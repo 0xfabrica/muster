@@ -21,6 +21,7 @@ extension ProviderConfig {
 
 extension AppModel {
     public func desktopBrainIssue(for agent: Agent, mode: DesktopMode? = nil) -> String? {
+        guard agent.destination.isLocal else { return Self.screenAway(agent) }
         if let mode, !mode.allowsMutation, toolAccess(for: agent) == .own {
             return "\(mode.displayName) mode is read-only and cannot run a brain with its own write/shell tools. Switch to a Muster-managed brain or ordinary chat."
         }

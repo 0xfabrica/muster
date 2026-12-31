@@ -53,8 +53,13 @@ enum GeminiTools {
         let files = FileManager.default
         let root = home.appendingPathComponent(".gemini")
         func servers(in file: URL) -> [String] {
+            #if os(macOS)
+            let options: JSONSerialization.ReadingOptions = [.json5Allowed]
+            #else
+            let options: JSONSerialization.ReadingOptions = []
+            #endif
             guard let data = try? Data(contentsOf: file),
-                  let object = try? JSONSerialization.jsonObject(with: data, options: [.json5Allowed]) as? [String: Any],
+                  let object = try? JSONSerialization.jsonObject(with: data, options: options) as? [String: Any],
                   let map = object["mcpServers"] as? [String: Any] else { return [] }
             return Array(map.keys)
         }

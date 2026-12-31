@@ -25,6 +25,11 @@ Muster reimplements ideas seen in other products, never their code.
 - `Sources/Muster`: scenes, menus and the app delegate. Nothing else.
 - `Sources/MusterSnapshot`: renders the real UI with `AppState.demo` to PNG.
 - `Tests/MusterCoreTests`: Swift Testing. `LiveProviderTests` only runs with `MUSTER_LIVE_URL`.
+- `Sources/MusterCore/Server` and `Sources/MusterServer`: Muster Server, the same engine kept going on Linux (ADR 0078).
+  Never a second answer loop, and nothing that runs on the server itself.
+- The engine builds on Linux: use an Apple framework only behind `#if os(macOS)`, with what the rest get in
+  `Sources/MusterCore/Linux`. A test about something only a Mac has is marked `.needsAMac`.
+- `Tests/MusterServerTests`: the server, on macOS and Linux.
 - `Tests/MusterUITests`: only what needs AppKit itself. SwiftPM runs it apart and prints its own
   `Test run` line, so check both.
 - `GLOSSARY.md` names things; `docs/adr/` records the decisions that would surprise a reader.
@@ -40,6 +45,8 @@ Muster reimplements ideas seen in other products, never their code.
 - Tests stay on the Mac: build models with `AppModel.offline`; `./scripts/test-offline.sh` runs the
   suite with every way off the Mac cut, and `--no-parallel` shows tests that pass by timing.
   CI runs `./scripts/test-shards.sh`: the same suite, split between three processes.
+- Linux: `./scripts/test-linux.sh` in a Linux with Swift 6.4 (CI's image is `swift:6.4-noble`). The real images:
+  `scripts/server-lab.py build` and `test`, on a Linux to throw away (`--vm` names a colima profile made for it).
 - Release: `VERSION=x.y.z ./scripts/release.sh` (a DMG; notarized only with a Developer ID; see
   `docs/releasing.md`).
 - App bundle: `./scripts/bundle.sh`. The running app is this bundle: `swift build` alone does
@@ -49,7 +56,7 @@ Muster reimplements ideas seen in other products, never their code.
 - Look at the UI: `swift run MusterSnapshot build/snapshots/x.png [--dark] [--size 1180x760]
   [--agent N] [--room [--room-memory]] [--fresh] [--working] [--thinking] [--streaming] [--approval] [--commit] [--no-keys] [--editor] [--room-editor]
   [--memory] [--routines [--calendar]] [--routine-editor [--webhook]] [--routine-run] [--settings] [--voice] [--mac-apps] [--mac-card] [--data] [--google [--accounts]] [--tall] [--connectors] [--connector-editor [--connector N]]
-  [--library connectors|skills|teammates [--template id]] [--library-page connectors|skills|teammates] [--profile] [--panel [--panel-settings|--panel-computer]] [--draft "text"] [--reply] [--plan] [--jobs] [--context] [--restore] [--commands] [--call] [--computer] [--hand-over] [--vault [--cards|--addresses]] [--login] [--hold] [--outcome] [--attention] [--palette [--palette-query "text"]] [--chat-apps] [--plus-menu] [--mention-card] [--update-notice] [--mail [--sent-draft]] [--mail-settings] [--x-settings] [--daytona-settings] [--usage] [--storage] [--crew-import [--formats]] [--timeline] [--photo path] [--project path]
+  [--library connectors|skills|teammates [--template id]] [--library-page connectors|skills|teammates] [--profile] [--panel [--panel-settings|--panel-computer]] [--draft "text"] [--reply] [--plan] [--jobs] [--context] [--restore] [--commands] [--call] [--computer] [--hand-over] [--vault [--cards|--addresses]] [--login] [--hold] [--outcome] [--attention] [--palette [--palette-query "text"]] [--chat-apps] [--plus-menu] [--mention-card] [--update-notice] [--mail [--sent-draft]] [--mail-settings] [--x-settings] [--daytona-settings] [--remote disconnected|connected|approval|command|search|failed|recovered|undecided [--panel --panel-computer]] [--remote-settings] [--usage] [--storage] [--crew-import [--formats]] [--timeline] [--photo path] [--project path]
   [--gallery] [--icon] [--menu-bar] [--island [--approval|--quiet]] [--ship-pr] [--quick-ask] [--picture path] [--media] [--studio folder [--approval]] [--html] [--table] [--linked-table] [--table-reader [--table-query "text"]] [--chat-identity [--brain-query "text"]] [--tools [--open]] [--file] [--pinned] [--exchange] [--post-drafts] [--stream-bench [--bench-words N] [--no-window]] [--scroll-bench [--views]] [--long N] [--idle-bench] [--touch-bench] [--onscreen]`.
   Needs no screen-recording permission. One flag set per run: zsh does not split variables, so
   do not loop over argument strings.
@@ -87,6 +94,11 @@ shows the same state before and after, at the same size and theme (after alone i
 - Muster's own actions that leave the Mac (send, pay, post, delete) need the user's approval in the
   chat; a full-access command is the deliberate exception, by the person's choice.
 - Secrets go to the Keychain, never to `state.json` or logs.
+- In a remote workspace every step asks on its own card, runs once, and never falls back to this Mac
+  (ADR 0075, 0077). Allow another tool there only in `DestinationPolicy`, with its row in
+  `docs/destinations.md`.
+- On Muster Server, what was promised is on disk before anyone hears of it, a step is never sent twice, and what nobody can
+  know stops and waits for its owner (ADR 0078).
 - Daytona cloud computers are separate from local Workspaces and belong to one teammate. Every
   create, remote command and delete asks in chat; include the cost/runtime and Mac reservation
   terms before creating. Keep short-lived access tokens in memory and turn Mac auto-renewal off.

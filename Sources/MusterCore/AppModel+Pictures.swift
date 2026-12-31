@@ -58,7 +58,7 @@ extension AppModel {
         }
         let paths = arguments.references ?? []
         guard paths.count <= ImageMaker.maxReferences else { return "Error: at most \(ImageMaker.maxReferences) reference pictures." }
-        let space = workspace(for: agent.id)
+        guard let space = localWorkspace(for: agent.id) else { return "Error: \(DestinationError.localFiles.localizedDescription)" }
         var order = ImageMaker.Order(prompt: prompt, shape: shape, transparent: arguments.transparent ?? false)
         for path in paths {
             guard let url = try? space.resolve(path), let picture = await Self.reference(at: url) else {
@@ -101,9 +101,9 @@ extension AppModel {
     /// Keeps the pictures, videos and sounds a connected app sent back as bytes, and says where.
     func keepMedia(_ media: [ReceivedMedia], from tool: String, card: UUID, for agentID: UUID) -> String {
         guard !media.isEmpty else { return "" }
-        let space = workspace(for: agentID)
-        try? space.prepare()
-        let paths = media.compactMap { try? space.saveMedia($0, named: tool) }
+        let space = localWorkspace(for: agentID)
+        try? space?.prepare()
+        let paths = media.compactMap { try? space?.saveMedia($0, named: tool) }
         guard !paths.isEmpty else { return "\n[It sent \(media.count == 1 ? "a file" : "\(media.count) files") Muster could not save.]" }
         updateMessage(card, in: agentID) { $0.activity?.files = paths }
         return "\n[Saved in your workspace as \(paths.joined(separator: ", ")). \(userName) already sees \(paths.count == 1 ? "it" : "them") in the chat.]"

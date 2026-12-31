@@ -23,6 +23,9 @@ public struct Routine: Codable, Identifiable, Equatable, Sendable {
     /// Set when the routine also has a local webhook that runs it now (ADR 0069). The secret part
     /// of the address is in the Keychain, under this id; only the id is stored.
     public var webhookID: UUID?
+    /// The server it belongs to, or nil for this Mac. It runs there and nowhere else, so one that is in two
+    /// files does not run twice (ADR 0078).
+    public internal(set) var owner: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -60,7 +63,7 @@ public struct Routine: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, agentID, title, instructions, schedule, enabled, nextRun, lastRun, aloud, setAt, lastRunQuiet, dryRun, webhookID
+        case id, agentID, title, instructions, schedule, enabled, nextRun, lastRun, aloud, setAt, lastRunQuiet, dryRun, webhookID, owner
     }
 
     public init(from decoder: Decoder) throws {
@@ -78,6 +81,7 @@ public struct Routine: Codable, Identifiable, Equatable, Sendable {
         lastRunQuiet = try container.decodeIfPresent(Bool.self, forKey: .lastRunQuiet) ?? false
         dryRun = try container.decodeIfPresent(Bool.self, forKey: .dryRun) ?? false
         webhookID = try container.decodeIfPresent(UUID.self, forKey: .webhookID)
+        owner = try container.decodeIfPresent(UUID.self, forKey: .owner)
     }
 }
 

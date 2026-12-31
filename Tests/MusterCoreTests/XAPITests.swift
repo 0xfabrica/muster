@@ -93,7 +93,7 @@ struct XAPITests {
         #expect(reply("studio")?.verified == nil)
     }
 
-    @Test func oauth1HeaderIsDeterministicForFixedInputs() {
+    @Test(.needsAMac) func oauth1HeaderIsDeterministicForFixedInputs() {
         let creds = XCredentials(
             apiKey: "test-apikey",
             apiSecret: "test-apisecret",
@@ -134,7 +134,7 @@ struct XAPITests {
         #expect(XAPI.extractPostID(from: "not-a-post") == nil)
     }
 
-    @Test @MainActor func credentialsStayInKeychainAndPublishUpdatesDraftCard() async throws {
+    @Test(.needsAMac) @MainActor func credentialsStayInKeychainAndPublishUpdatesDraftCard() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("muster-x-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let stateURL = dir.appendingPathComponent("state.json")
@@ -289,7 +289,7 @@ struct XAPITests {
         #expect(note.contains("x_search_posts"))
     }
 
-    @Test @MainActor func terminalPublishedAndInFlightDraftsCannotBeDoublePosted() async throws {
+    @Test(.needsAMac) @MainActor func terminalPublishedAndInFlightDraftsCannotBeDoublePosted() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("muster-x-double-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = StateStore(fileURL: dir.appendingPathComponent("state.json"))
@@ -343,7 +343,7 @@ struct XAPITests {
         #expect(model.message(live.id, in: agent.id)?.draft?.status == .sent)
     }
 
-    @Test @MainActor func failedOrModifiedCredentialsInvalidatePostingAccess() async throws {
+    @Test(.needsAMac) @MainActor func failedOrModifiedCredentialsInvalidatePostingAccess() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("muster-x-verify-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = StateStore(fileURL: dir.appendingPathComponent("state.json"))

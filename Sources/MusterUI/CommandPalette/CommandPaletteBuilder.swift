@@ -210,7 +210,7 @@ enum CommandPaletteBuilder {
                 keywords: "approve allow run pass yes ok pending",
                 shortcut: "⌥⌘↩",
                 visual: .symbol("checkmark.circle"),
-                perform: { model.resolveApproval(pending.messageID, approve: true) }
+                perform: { model.answerApproval(pending.messageID, of: agentID, approve: true) }
             ))
             actions.append(PaletteEntry(
                 id: "action:deny-pending",
@@ -220,7 +220,7 @@ enum CommandPaletteBuilder {
                 keywords: "deny reject decline keep no pending",
                 shortcut: "⌥⌘⌫",
                 visual: .symbol("xmark.circle"),
-                perform: { model.resolveApproval(pending.messageID, approve: false) }
+                perform: { model.answerApproval(pending.messageID, of: agentID, approve: false) }
             ))
         }
         if let roomID = model.selectedRoomID, let room = model.room(roomID), model.canSynthesizeRoom(roomID) {

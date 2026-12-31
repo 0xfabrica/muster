@@ -1,7 +1,9 @@
+import Foundation
+#if os(macOS)
 import AppKit
 import CryptoKit
-import Foundation
 import ScreenCaptureKit
+#endif
 
 /// On-demand ScreenCaptureKit vision capture for Other apps (Phase 5, ADR 0058).
 /// Captures ONLY the authorized window, crops before encoding, enforces dimension/byte/count caps,
@@ -346,6 +348,7 @@ public extension ScreenCaptureBridge {
     }
 }
 
+#if os(macOS)
 /// Real macOS 14+ ScreenCaptureKit window-only capturer (`SCContentFilter(desktopIndependentWindow:)`).
 /// Never captures the full desktop or surrounding windows, and fails closed when window matching is ambiguous.
 public struct SystemScreenCaptureBridge: ScreenCaptureBridge {
@@ -447,6 +450,7 @@ public struct SystemScreenCaptureBridge: ScreenCaptureBridge {
         )
     }
 }
+#endif
 
 /// Result of a guarded on-demand vision capture.
 public enum DesktopVisionCaptureStatus: Equatable, Sendable {

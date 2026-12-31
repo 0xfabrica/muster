@@ -93,6 +93,7 @@ extension AppModel {
         guard let brain = LocalBrain(providerID: agent.providerID) else {
             return .muster
         }
+        guard agent.destination.isLocal else { return .none }
         if agent.fullAccess, agent.projectURL != nil { return .own }
         return brain.takesMusterTools ? .muster : .none
     }
@@ -107,6 +108,7 @@ extension AppModel {
         case .own: return ownToolsPrompt(for: agent)
         case .muster: break
         }
+        if let place = agent.destination.remote { return remotePrompt(for: agent, in: place) }
         var lines: [String] = []
         if !agent.instructions.isEmpty { lines.append(agent.instructions) }
         let role = agent.role.isEmpty ? "" : " (\(agent.role))"

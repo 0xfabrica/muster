@@ -151,10 +151,11 @@ private struct MoreMenu: View {
             Button("Edit Teammate…", action: onEdit)
             Button("Export Teammate…") { TeammateSharing.export(agent, from: model) }
             Button("Open Workspace in Finder") {
-                let space = model.workspace(for: agent.id)
+                guard let space = model.localWorkspace(for: agent.id) else { return }
                 try? space.prepare()
                 NSWorkspace.shared.open(space.root)
             }
+            .disabled(!agent.destination.isLocal)
             Divider()
             Button(agent.projectURL == nil ? "Work in a Project…" : "Change Project…") {
                 if let folder = ProjectPicker.choose(for: agent) { model.setProject(folder, for: agent.id) }

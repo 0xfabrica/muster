@@ -26,7 +26,7 @@ extension AppModel {
         var started: [UUID] = []
         for agent in rest.agents {
             guard let heartbeat = agent.heartbeat, heartbeat.isDue(at: now),
-                  !isStreaming(agent.id), (waitingCounts[agent.id] ?? 0) == 0,
+                  !isStreaming(agent.id), mayStartByItself(agent.id), (waitingCounts[agent.id] ?? 0) == 0,
                   !messages(for: agent.id).isEmpty
             else { continue }
             beat(agent, heartbeat: heartbeat, at: now)
@@ -93,11 +93,10 @@ extension AppModel {
     }
 
     func run(_ routine: Routine, at now: Date, reschedule: Bool = true, trigger: String? = nil) -> Bool {
-        guard agent(routine.agentID) != nil,
+        // Before its schedule moves: one that cannot start now is still due.
+        guard agent(routine.agentID) != nil, mayStartByItself(routine.agentID),
               let index = rest.routines.firstIndex(where: { $0.id == routine.id })
         else { return false }
-        state.routines[index].lastRun = now
-        if reschedule { state.routines[index].nextRun = routine.schedule.next(after: now) }
 
         let agentID = routine.agentID
         let before = Set(messages(for: agentID).map(\.id))
@@ -128,9 +127,6 @@ extension AppModel {
             Carry on with it using your tools. If \(userName) should know something, a result or what \
             they asked to be reminded of, say it plainly; if nothing changed, say so in one line.
             """
-            forgetWebhook(of: routine)
-            state.routines.removeAll { $0.id == routine.id }
-            stopRoutineWebhooksIfUnused()
         }
         if let trigger {
             let payload = String(trigger.prefix(Self.webhookPayloadLimit))
@@ -143,7 +139,38 @@ extension AppModel {
             """
             message.context = [message.context, note].compactMap { $0 }.joined(separator: "\n")
         }
-        state.updateConversation(for: agentID) { $0.messages.append(message) }
+        if isServer {
+            // On a server, what cannot be written down did not happen (ADR 0078): persist the schedule advance,
+            // message and open run before starting work or calling the provider.
+            do {
+                try commit {
+                    state.routines[index].lastRun = now
+                    if reschedule { state.routines[index].nextRun = routine.schedule.next(after: now) }
+                    if !repeats { state.routines.removeAll { $0.id == routine.id } }
+                    state.updateConversation(for: agentID) { $0.messages.append(message) }
+                    activeRoutineRun[agentID] = routine.id
+                    if isDryRun { activeDryRunRoutine[agentID] = routine.id }
+                    openRun(for: agentID)
+                }
+            } catch {
+                activeRoutineRun[agentID] = nil
+                activeDryRunRoutine[agentID] = nil
+                return false
+            }
+            if !repeats {
+                forgetWebhook(of: routine)
+                stopRoutineWebhooksIfUnused()
+            }
+        } else {
+            state.routines[index].lastRun = now
+            if reschedule { state.routines[index].nextRun = routine.schedule.next(after: now) }
+            if !repeats {
+                forgetWebhook(of: routine)
+                state.routines.removeAll { $0.id == routine.id }
+                stopRoutineWebhooksIfUnused()
+            }
+            state.updateConversation(for: agentID) { $0.messages.append(message) }
+        }
         streamingAgentIDs.insert(agentID)
         // A routine starts with zero inherited desktop read grants, modes or approvals (Phase 7, ADR 0058).
         endDesktopSession(for: agentID, clearMode: true, dismissOverlay: false)

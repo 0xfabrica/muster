@@ -68,16 +68,20 @@ extension AppModel {
     public func runDueRoutines() -> [UUID] {
         let now = clock()
         var started: [UUID] = []
-        for routine in rest.routines where routine.enabled && routine.nextRun <= now {
+        guard rest.server?.isHeld != true else { return [] }
+        for routine in rest.routines where routine.enabled && routine.nextRun <= now && runsHere(routine) {
             guard !isStreaming(routine.agentID) else { continue }
             if run(routine, at: now) { started.append(routine.id) }
         }
         return started
     }
 
+    /// Each routine has one place that runs it: this Mac, or the server it belongs to.
+    func runsHere(_ routine: Routine) -> Bool { routine.owner == rest.server?.id }
+
     /// Runs a routine right away, off schedule. Its next scheduled run is unchanged.
     public func runRoutineNow(_ id: UUID) {
-        guard let routine = rest.routines.first(where: { $0.id == id }), !isStreaming(routine.agentID) else { return }
+        guard let routine = rest.routines.first(where: { $0.id == id }), !isStreaming(routine.agentID), runsHere(routine) else { return }
         _ = run(routine, at: clock(), reschedule: false)
     }
 

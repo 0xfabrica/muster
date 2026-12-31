@@ -58,7 +58,7 @@ public enum ArgumentFields {
         case let string as String: return string
         case let number as NSNumber:
             // JSON booleans arrive as NSNumber too.
-            if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue ? "Yes" : "No" }
+            if String(cString: number.objCType) == "c" { return number.boolValue ? "Yes" : "No" }
             return number.stringValue
         case let list as [Any]: return list.compactMap(text).joined(separator: ", ")
         case let object as [String: Any]:

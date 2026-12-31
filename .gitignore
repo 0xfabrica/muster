@@ -20,3 +20,8 @@ notes/
 .agents/
 .claude/skills/
 skills-lock.json
+
+# What each owner of a Muster Server writes for themselves
+server/server.json
+server/provider-key
+server/.env

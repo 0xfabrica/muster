@@ -206,7 +206,7 @@ extension AppModel {
     /// Sets or clears the Other apps mode for `agentID`. Changing mode advances the teammate's
     /// desktop generation, denies pending desktop cards, and clears cached looks and grants (ADR 0058).
     public func setDesktopMode(_ mode: DesktopMode?, for agentID: UUID) {
-        guard desktopModes[agentID] != mode else { return }
+        guard desktopModes[agentID] != mode, mode == nil || worksOnThisMac(agentID) else { return }
         desktopModes[agentID] = mode
         invalidateDesktopSession(for: agentID, dismissOverlay: true)
         if let mode, rest.computerUse {
@@ -1231,7 +1231,7 @@ extension AppModel {
                 if effectiveMode == .drive,
                    isFullLiveDriveAuthorizedForActiveRun(
                        agentID: agent.id,
-                       scope: AnswerScope(agentID: agent.id, mode: mode, generation: generation)
+                       scope: AnswerScope(agentID: agent.id, mode: mode, generation: generation, destination: .local)
                    ) {
                     return await operateViaFullLiveDrive(
                         name,
@@ -1249,7 +1249,7 @@ extension AppModel {
             } else if effectiveMode == .drive {
                 if isFullLiveDriveAuthorizedForActiveRun(
                     agentID: agent.id,
-                    scope: AnswerScope(agentID: agent.id, mode: mode, generation: generation)
+                    scope: AnswerScope(agentID: agent.id, mode: mode, generation: generation, destination: .local)
                 ) {
                     return await operateViaFullLiveDrive(
                         name,

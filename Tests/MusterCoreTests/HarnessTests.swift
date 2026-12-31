@@ -700,6 +700,7 @@ struct ToolSpillTests {
         #expect(name.hasSuffix(".txt"))
         #expect(ToolSpill.isSafeName(name))
         #expect(try spill.read(name) == "1\tfirst\n2\tsecond\n3\tthird")
+        #expect(try spill.read(name, offset: 2, limit: .max) == "2\tsecond\n3\tthird")
         #expect(try spill.read(name, offset: 2, limit: 1) == "2\tsecond\n… 1 more lines (read with offset 3)")
     }
 

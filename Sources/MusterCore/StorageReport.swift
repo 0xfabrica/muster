@@ -106,8 +106,12 @@ public struct StorageReport: Equatable, Sendable {
             .filter { !counted.contains($0.lastPathComponent) }
         lines.insert(Line(part: .conversations, bytes: size(of: stateFile), byTeammate: [:]), at: 0)
         lines.append(Line(part: .other, bytes: rest.reduce(0) { $0 + size(of: $1) }, byTeammate: [:]))
+        #if os(macOS)
         let free = (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage
+        #else
+        let free = (try? manager.attributesOfFileSystem(forPath: folder.path))?[.systemFreeSize] as? Int64
+        #endif
         return StorageReport(lines: lines, leftBehind: leftBehind, freeOnDisk: free, folder: folder)
     }
 

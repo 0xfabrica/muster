@@ -207,7 +207,7 @@ struct ProjectTests {
 struct CommandTests {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("cmd-\(UUID().uuidString)")
 
-    @Test func runsInTheWorkspace() async throws {
+    @Test(.needsAMac) func runsInTheWorkspace() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         try Workspace(root: root).prepare()
         let result = await CommandRunner.run("echo hola > hi.txt && cat hi.txt && pwd", in: root, sandboxed: CommandRunner.sandboxIsAvailable)
@@ -232,7 +232,7 @@ struct CommandTests {
         #expect(!FileManager.default.fileExists(atPath: outside.path))
     }
 
-    @Test func stopsWhenItTakesTooLong() async throws {
+    @Test(.needsAMac) func stopsWhenItTakesTooLong() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         try Workspace(root: root).prepare()
         let result = await CommandRunner.run("sleep 5", in: root, timeout: 0.3, sandboxed: CommandRunner.sandboxIsAvailable)
@@ -240,7 +240,7 @@ struct CommandTests {
         #expect(result.summary.contains("[timed out after"))
     }
 
-    @Test func aCommandRunsWhenNoSandboxCanBeApplied() async throws {
+    @Test(.needsAMac) func aCommandRunsWhenNoSandboxCanBeApplied() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         try Workspace(root: root).prepare()
         // What a nested Muster does: `sandbox-exec` refuses to open a profile inside another one,
@@ -321,7 +321,7 @@ struct HarnessToolTests {
         #expect(specs.first { $0.name == "write_file" }?.mayRunInParallel == false)
     }
 
-    @Test func commandsWaitForApproval() async throws {
+    @Test(.needsAMac) func commandsWaitForApproval() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let provider = ScriptedProvider([
             [call("run_command", #"{"command":"echo hola","reason":"to say hi"}"#)],

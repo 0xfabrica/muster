@@ -128,7 +128,7 @@ struct RoomLine: View, Equatable {
                     }
                 }
             } else {
-                let root = projectRoot ?? author.projectURL ?? model.workspace(for: author.id).root
+                let root = projectRoot ?? model.localWorkspace(for: author.id)?.root
                 RichTextView(
                     text: message.content,
                     style: MessageBubble.mentionStyle(members, person: model.userName, root: root)

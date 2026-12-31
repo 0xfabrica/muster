@@ -77,10 +77,15 @@ extension AppModel {
             save()
         }
         guard let checkpoint = checkpoints.checkpoint(for: messageID, agentID: agentID) else { return }
+        if checkpoint.destination != nil {
+            restoreThere(checkpoint, card: messageID, of: agentID)
+            return
+        }
         let lineID = UUID()
         do {
+            guard let space = localWorkspace(for: agentID) else { throw DestinationError.localFiles }
             let restored = try checkpoints.restore(
-                checkpoint.id, agentID: agentID, in: workspace(for: agentID), undoMessageID: lineID, now: clock()
+                checkpoint.id, agentID: agentID, in: space, undoMessageID: lineID, now: clock()
             )
             var line = Activity(
                 kind: .write, subject: restored.path, status: .done,

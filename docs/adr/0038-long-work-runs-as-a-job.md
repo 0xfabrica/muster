@@ -41,3 +41,11 @@ jobs: one runs beside the answer, not as its step.
 
 The cost is a few files in the spill folder (cleaned after a week, like other saved output) and a
 job's output capped at 50 MB, with a line saying where it stopped.
+
+**Only on this Mac (2026-12-30).** A job is a process Muster started and can signal. In a remote
+workspace `background` is refused, and pointing a teammate somewhere else stops the jobs it had here
+(ADR 0075).
+
+**On a server a job belongs to its workspace (2026-12-30).** There it is a step that starts a process in the workspace's container,
+so it outlives the server and is found again by its id (ADR 0078). It is still approved, three at most, two hours at most,
+and its end is told and starts no answer. On a Mac nothing changes: nothing outlives Muster, and a remote workspace has no jobs.

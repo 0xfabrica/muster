@@ -20,7 +20,7 @@ struct JobTests {
         try jobs.start(command, in: directory, agentID: agentID, fenced: false)
     }
 
-    @Test func aBackgroundCommandReturnsAJobAndKeepsRunning() async throws {
+    @Test(.needsAMac) func aBackgroundCommandReturnsAJobAndKeepsRunning() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let jobs = try registry()
         let job = try start("sleep 5", in: jobs)
@@ -32,7 +32,7 @@ struct JobTests {
         #expect(jobs.job(job.id)?.status == .stopped)
     }
 
-    @Test func jobOutputReadsOutputWhileItRuns() async throws {
+    @Test(.needsAMac) func jobOutputReadsOutputWhileItRuns() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let jobs = try registry()
         let job = try start("echo one; echo two; sleep 5", in: jobs)
@@ -45,7 +45,7 @@ struct JobTests {
         jobs.shutdown()
     }
 
-    @Test func jobOutputWaitsWithoutPolling() async throws {
+    @Test(.needsAMac) func jobOutputWaitsWithoutPolling() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let jobs = try registry()
         let job = try start("sleep 0.4; echo ready", in: jobs)
@@ -55,7 +55,7 @@ struct JobTests {
         #expect(Date().timeIntervalSince(started) < 5)
     }
 
-    @Test func jobOutputSeesTheExitCode() async throws {
+    @Test(.needsAMac) func jobOutputSeesTheExitCode() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let jobs = try registry()
         let job = try start("echo nearly; exit 3", in: jobs)
@@ -66,7 +66,7 @@ struct JobTests {
         #expect(read.job.line(at: .now).contains("exit code 3"))
     }
 
-    @Test func stoppingAJobKillsTheProcess() async throws {
+    @Test(.needsAMac) func stoppingAJobKillsTheProcess() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let jobs = try registry()
         // A child of the job's shell must die with it.
@@ -82,7 +82,7 @@ struct JobTests {
         #expect(kill(child, 0) != 0)
     }
 
-    @Test func jobsAreCappedPerTeammate() async throws {
+    @Test(.needsAMac) func jobsAreCappedPerTeammate() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let jobs = try registry()
         for _ in 0..<Jobs.perTeammate { _ = try start("sleep 5", in: jobs) }
@@ -93,7 +93,7 @@ struct JobTests {
         jobs.shutdown()
     }
 
-    @Test func aJobStopsAtTheWallClock() async throws {
+    @Test(.needsAMac) func aJobStopsAtTheWallClock() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let jobs = JobRegistry(folder: { [directory] _ in directory }, wallClock: 0.3)
@@ -151,7 +151,7 @@ struct HarnessJobTests {
         #expect(provider.received.last?.turns.last?.content?.contains("said no") == true)
     }
 
-    @Test func theTeammateStartsReadsAndHearsTheEndOfAJob() async throws {
+    @Test(.needsAMac) func theTeammateStartsReadsAndHearsTheEndOfAJob() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let provider = ScriptedProvider([
             [call("run_command", #"{"command":"echo booting; sleep 0.3; echo up","reason":"serve","background":true}"#)],
@@ -176,7 +176,7 @@ struct HarnessJobTests {
         #expect(card.output?.contains("up") == true)
     }
 
-    @Test func stoppingTheTeammateStopsItsJobs() async throws {
+    @Test(.needsAMac) func stoppingTheTeammateStopsItsJobs() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let provider = ScriptedProvider([
             [call("run_command", #"{"command":"sleep 30","reason":"watch","background":true}"#)],

@@ -1,5 +1,7 @@
 import Foundation
+#if os(macOS)
 import Network
+#endif
 
 /// What a webhook request is answered with: an HTTP status and a short plain-text line.
 public struct WebhookReply: Sendable {
@@ -12,6 +14,7 @@ public struct WebhookReply: Sendable {
     }
 }
 
+#if os(macOS)
 /// A small HTTP listener on the loopback interface for routine webhooks (ADR 0069). The handler
 /// gets the method, the path without its query, and the body as text. Nothing is reachable from
 /// another machine, and a request body is capped at 32 KiB.
@@ -148,3 +151,4 @@ public final class WebhookServer: @unchecked Sendable {
         connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
     }
 }
+#endif

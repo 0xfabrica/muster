@@ -1,6 +1,8 @@
+import Foundation
+#if os(macOS)
 import AppKit
 import ApplicationServices
-import Foundation
+#endif
 
 /// Read-only native macOS Accessibility observation backend (Phase 1, ADR 0058).
 /// Runs blocking `AXUIElement` calls off the UI thread, enforces depth/node/text/wait bounds,
@@ -116,6 +118,7 @@ public extension AXSystemBridge {
 
 // MARK: Real macOS AXUIElement bridge
 
+#if os(macOS)
 /// Public documented macOS Accessibility implementation (`AXUIElement` + `NSWorkspace`).
 /// All blocking AX IPC runs on a background task with `AXUIElementSetMessagingTimeout`, never
 /// touching the main thread, pointer, focus or Screen Recording APIs.
@@ -636,9 +639,11 @@ public struct SystemAXBridge: AXSystemBridge {
         return DesktopRect(x: point.x, y: point.y, width: size.width, height: size.height)
     }
 }
+#endif
 
 // MARK: NativeAXObserver (read-only native backend)
 
+#if os(macOS)
 /// Read-only native Accessibility observer conforming to `DesktopObserver` and `DesktopReader`.
 /// Scopes refs to `nativeax:<pid>:<windowID>:<snapshotID>:e<N>`, redacts protected fields before
 /// serialization, and enforces depth, node, text and wait budgets (Phase 1, ADR 0058).
@@ -988,6 +993,7 @@ public final class NativeAXObserver: DesktopObserver, DesktopReader, @unchecked 
         return ops
     }
 }
+#endif
 
 /// Offline placeholder observer used by `AppModel.offline` so CI tests never touch live macOS AX.
 public struct UnavailableDesktopObserver: DesktopObserver {

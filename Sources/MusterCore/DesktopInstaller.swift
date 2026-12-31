@@ -1,5 +1,7 @@
-import CryptoKit
 import Foundation
+#if os(macOS)
+import CryptoKit
+#endif
 
 /// Fetches `agent-desktop` for the person, so computer use needs no Terminal and no Node. It takes
 /// the native binary and its macOS helper out of the package Vercel Labs publishes on npm, one

@@ -7,6 +7,7 @@ import Foundation
 extension AppModel {
     /// Starts (or reuses) the local loopback MCP bridge and returns a scoped endpoint for `agentID`.
     public func mcpBridgeEndpoint(for agentID: UUID) async -> MCPBridgeEndpoint? {
+        guard worksOnThisMac(agentID) else { return nil }
         if let existing = mcpBridge {
             return existing.endpoint(for: agentID)
         }
@@ -37,7 +38,7 @@ extension AppModel {
         mode: DesktopMode = .guide,
         duration: TimeInterval? = nil
     ) -> DesktopBridgeAccessGrant? {
-        guard rest.computerUse, mode == .guide || mode == .preview, agent(agentID) != nil else {
+        guard rest.computerUse, mode == .guide || mode == .preview, agent(agentID) != nil, worksOnThisMac(agentID) else {
             return nil
         }
         closeDesktopBridgeSession(for: agentID)
@@ -70,7 +71,7 @@ extension AppModel {
 
     /// The Muster crew tools exposed to local coding CLIs over the loopback MCP bridge.
     public func bridgeToolSpecs(for agentID: UUID) -> [ToolSpec] {
-        guard let agent = agent(agentID) else { return [] }
+        guard let agent = agent(agentID), agent.destination.isLocal else { return [] }
         let readOnlyMode = desktopModes[agentID].flatMap { $0.allowsMutation ? nil : $0 }
 
         var specs: [ToolSpec] = [
@@ -157,6 +158,7 @@ extension AppModel {
         guard let agent = agent(callingID) else {
             return ("Unknown teammate.", true)
         }
+        guard agent.destination.isLocal else { return (DestinationPolicy.refusal(name), true) }
 
         if activeDryRunRoutine[callingID] != nil,
            !bridgeToolSpecs(for: callingID).contains(where: { $0.name == name }) {

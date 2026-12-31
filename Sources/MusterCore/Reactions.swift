@@ -241,6 +241,8 @@ extension Activity {
         }
         // The line that says a job ended is one quiet line; its card above holds the output.
         if jobLine == true { return true }
+        // One in a remote workspace says where it runs, and asks, on a card of its own until it is done.
+        if remote != nil, status != .done { return false }
         return quiet && status != .failed
     }
 

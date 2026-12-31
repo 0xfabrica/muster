@@ -216,7 +216,7 @@ let showsMacCard = arguments.contains("--mac-card")
 let showsPlan = arguments.contains("--plan")
 var size = value(after: "--size")?.split(separator: "x").compactMap { Double($0) } ?? [1180, 760]
 // Settings is one window with its list on the left, the same size for every page.
-if ["--settings", "--daytona-settings", "--mac-apps", "--vault", "--chat-apps", "--google", "--connectors"].contains(where: arguments.contains), value(after: "--size") == nil {
+if ["--settings", "--daytona-settings", "--remote-settings", "--mac-apps", "--vault", "--chat-apps", "--google", "--connectors"].contains(where: arguments.contains), value(after: "--size") == nil {
     size = [780, 600]
 }
 
@@ -1355,7 +1355,7 @@ let model = AppModel(
     fetchGitHubPRStatus: { _ in .open }
 )
 if let studio, let lead = model.agents.first {
-    let folder = model.workspace(for: lead.id).root.appendingPathComponent("media")
+    let folder = model.localWorkspace(for: lead.id)!.root.appendingPathComponent("media")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     for name in studioFiles { try FileManager.default.copyItem(at: studio.appendingPathComponent(name), to: folder.appendingPathComponent(name)) }
 }
@@ -1403,6 +1403,8 @@ if arguments.contains("--routine-run"), let routine = model.routines(of: selecte
     model.clearConversation(selected)
     model.runRoutineNow(routine.id)
 }
+// --remote <scene>: the selected teammate works in a remote workspace.
+if let scene = value(after: "--remote").flatMap(RemoteDemo.init) { model.showRemoteDemo(scene, on: selected, now: now) }
 if arguments.contains("--approval") {
     model.send(studio == nil ? "how long is the drive from the airport?" : "now one at night, for stories", to: selected)
 }
@@ -1423,7 +1425,7 @@ if arguments.contains("--island") {
 }
 // --file: a brief the Lead wrote, as a card with Save, Show and Open.
 if arguments.contains("--file") {
-    let space = model.workspace(for: selected)
+    let space = model.localWorkspace(for: selected)!
     try? space.prepare()
     let file = space.root.appendingPathComponent("competitor-brief.md")
     try? String(repeating: "| Product | Price |\n", count: 120).write(to: file, atomically: true, encoding: .utf8)
@@ -1496,7 +1498,7 @@ if showsComputer {
 }
 if showsJobs {
     // A small project whose commands really run: the jobs behind the cards and the panel.
-    let space = model.workspace(for: selected)
+    let space = model.localWorkspace(for: selected)!
     try space.prepare()
     try """
     dev:
@@ -1521,7 +1523,7 @@ if showsJobs {
     }
 }
 if showsRestore {
-    let space = model.workspace(for: selected)
+    let space = model.localWorkspace(for: selected)!
     try space.prepare()
     try space.write("offsite/plan.md", "Villa Olivar, 3 nights\nBudget: 2,600 a night\n")
     model.clearConversation(selected)
@@ -1716,6 +1718,9 @@ if arguments.contains("--exchange"), let card = model.messages(for: selected).fi
 } else if arguments.contains("--daytona-settings") {
     window.setContentSize(settingsSize)
     window.contentView = NSHostingView(rootView: SettingsView(startOn: .daytona, embedded: tallSettings).environment(model))
+} else if arguments.contains("--remote-settings") {
+    window.setContentSize(settingsSize)
+    window.contentView = NSHostingView(rootView: SettingsView(startOn: .remote, embedded: tallSettings).environment(model))
 } else if arguments.contains("--mac-apps") {
     if arguments.contains("--computer") { model.setComputerUse(true) }
     window.setContentSize(settingsSize)
@@ -2198,7 +2203,7 @@ if arguments.contains("--switch-brain"),
 WindowChrome.placeTrafficLights(in: window)
 RunLoop.main.run(until: Date().addingTimeInterval(0.2))
 
-let isPanel = ["--exchange", "--editor", "--settings", "--daytona-settings", "--mac-apps", "--vault", "--chat-apps", "--google", "--connectors", "--library", "--plus-menu", "--connector-editor", "--room-editor", "--memory", "--routines", "--routine-editor", "--x-settings"].contains { arguments.contains($0) }
+let isPanel = ["--exchange", "--editor", "--settings", "--daytona-settings", "--remote-settings", "--mac-apps", "--vault", "--chat-apps", "--google", "--connectors", "--library", "--plus-menu", "--connector-editor", "--room-editor", "--memory", "--routines", "--routine-editor", "--x-settings"].contains { arguments.contains($0) }
 let captured = isPanel ? window.contentView : window.contentView?.superview
 guard let frameView = captured else {
     FileHandle.standardError.write(Data("could not render\n".utf8))

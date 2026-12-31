@@ -1,9 +1,11 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 import MusterCore
 import Testing
+#if os(macOS)
+import CoreGraphics
+import ImageIO
 import UniformTypeIdentifiers
+#endif
 
 @Suite("Local brains")
 struct LocalBrainTests {

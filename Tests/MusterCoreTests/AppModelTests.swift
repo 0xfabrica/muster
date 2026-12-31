@@ -1,8 +1,10 @@
-import CoreGraphics
 import Foundation
-import ImageIO
 @testable import MusterCore
 import Testing
+#if os(macOS)
+import CoreGraphics
+import ImageIO
+#endif
 
 /// Plays back one scripted reply per model call, or fails, and records what it was asked.
 final class ScriptedProvider: ChatProvider, @unchecked Sendable {
@@ -499,6 +501,7 @@ final class Locked<Value>: @unchecked Sendable {
     }
 }
 
+#if os(macOS)
 @MainActor
 @Suite("Profile photo")
 struct ProfilePhotoTests {
@@ -546,6 +549,7 @@ struct ProfilePhotoTests {
         #expect(model.userPhotoURL == nil)
     }
 }
+#endif
 
 /// A stream the test feeds by hand: words, then the end, when it says so.
 final class HandFedProvider: ChatProvider, @unchecked Sendable {

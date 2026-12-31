@@ -1,5 +1,7 @@
-import CryptoKit
 import Foundation
+#if os(macOS)
+import CryptoKit
+#endif
 
 /// A file as it was before a teammate's step changed it (ADR 0041).
 public struct Checkpoint: Codable, Sendable, Identifiable, Equatable {
@@ -17,6 +19,8 @@ public struct Checkpoint: Codable, Sendable, Identifiable, Equatable {
     public var size: Int
     /// A fingerprint of what the step left, to tell whether the file changed since.
     public var after: String?
+    /// The remote workspace it belongs to. Its file is there, and both texts are kept here.
+    public var destination: RemoteDestination?
 }
 
 public enum CheckpointError: Error, Equatable, LocalizedError {
@@ -77,6 +81,32 @@ public struct CheckpointStore: Sendable {
         return checkpoint
     }
 
+    /// Records a change made in a remote workspace, from the texts its card showed.
+    func record(
+        _ path: String, before: String?, after: String, at place: RemoteDestination, agentID: UUID, messageID: UUID, now: Date
+    ) throws {
+        var checkpoint = Checkpoint(
+            id: UUID(), agentID: agentID, path: path, root: place.root, existed: before != nil, createdAt: now,
+            messageID: messageID, size: (before?.utf8.count ?? 0) + after.utf8.count
+        )
+        checkpoint.destination = place
+        checkpoint.after = RemoteConnection.version(of: after)
+        let folder = folder(for: agentID)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let before { try Data(before.utf8).write(to: folder.appendingPathComponent(checkpoint.id.uuidString), options: .atomic) }
+        try Data(after.utf8).write(to: folder.appendingPathComponent(checkpoint.id.uuidString + ".after"), options: .atomic)
+        try save(load(agentID) + [checkpoint], for: agentID)
+        prune()
+    }
+
+    /// The file before and after a change made in a remote workspace.
+    func texts(of checkpoint: Checkpoint) throws -> (before: String?, after: String) {
+        let file = folder(for: checkpoint.agentID).appendingPathComponent(checkpoint.id.uuidString)
+        guard let after = try? String(contentsOf: file.appendingPathExtension("after"), encoding: .utf8),
+              RemoteConnection.version(of: after) == checkpoint.after else { throw CheckpointError.gone }
+        return (checkpoint.existed ? try String(contentsOf: file, encoding: .utf8) : nil, after)
+    }
+
     /// Notes what the step left, once it has written.
     public func settle(_ id: UUID, agentID: UUID, in space: Workspace) {
         var index = load(agentID)
@@ -109,7 +139,7 @@ public struct CheckpointStore: Sendable {
     /// First keeps the file as it is now, under `undoMessageID`, so the restore can be undone.
     public func restore(_ id: UUID, agentID: UUID, in space: Workspace, undoMessageID: UUID, now: Date = .now) throws -> Restored {
         guard let checkpoint = load(agentID).first(where: { $0.id == id }) else { throw CheckpointError.gone }
-        guard checkpoint.root == Self.rootPath(of: space) else { throw CheckpointError.movedOn(checkpoint.path) }
+        guard checkpoint.destination == nil, checkpoint.root == Self.rootPath(of: space) else { throw CheckpointError.movedOn(checkpoint.path) }
         let file = try space.writable(checkpoint.path)
         let changedSince = checkpoint.after.map { $0 != Self.fingerprint(of: file) } ?? false
         // Read the kept copy before recording the undo, whose pruning may drop this checkpoint.
@@ -159,7 +189,9 @@ public struct CheckpointStore: Sendable {
     }
 
     private func remove(_ checkpoint: Checkpoint) {
-        try? FileManager.default.removeItem(at: folder(for: checkpoint.agentID).appendingPathComponent(checkpoint.id.uuidString))
+        let file = folder(for: checkpoint.agentID).appendingPathComponent(checkpoint.id.uuidString)
+        try? FileManager.default.removeItem(at: file)
+        if checkpoint.destination != nil { try? FileManager.default.removeItem(at: file.appendingPathExtension("after")) }
     }
 
     private func folder(for agentID: UUID) -> URL {

@@ -165,7 +165,7 @@ The user's explicit yes before a teammate does anything that leaves the Mac.
 _Avoid_: Confirmation, permission prompt
 
 **Routine**:
-A job a teammate repeats on a schedule without being asked again; runs while the app is open.
+A job a teammate repeats on a schedule without being asked again; runs while the app is open, or on the server it belongs to.
 _Avoid_: Automation, workflow, cron, job
 
 **Webhook**:
@@ -244,9 +244,37 @@ _Avoid_: History sharing, context leak
 The folder a teammate works in: its own, or a project the person gave it. The only place its commands can write, unless the teammate is in full access.
 _Avoid_: Computer, sandbox, box
 
+**Remote workspace**:
+A folder on another machine of the person's where a teammate works instead of on this Mac. Every step there asks, and the teammate has nothing on the Mac while it works there.
+_Avoid_: Server, host, VPS (for the folder), cloud computer (that is a Daytona one)
+
+**Step**:
+One thing a teammate does with a tool, shown on a card. In a remote workspace it has an id and is taken once.
+_Avoid_: Operation, action, request (in the interface)
+
+**Muster Server**:
+Muster without a window on a Linux machine of the person's, that keeps teammates working while the Mac is off.
+_Avoid_: Backend, daemon, cloud (it is the person's own machine)
+
+**Run**:
+One piece of work a teammate was given on a server, from the request to its end. It is picked up after a restart.
+_Avoid_: Task, session, process
+
+**Blocked**:
+How a teammate on a server stands when a step may have run and nobody can say. It does nothing by itself until its owner says.
+_Avoid_: Failed, stuck, paused
+
+**Held**:
+How a server stands after a copy was put back: nothing goes on until its owner says so.
+_Avoid_: Paused, locked
+
+**Destination**:
+Where a teammate's tools act: this Mac or one remote workspace, which has no other teammate. Undecided in a copy until the person chooses. Not where its answer runs.
+_Avoid_: Target, environment, location
+
 **Cloud computer**:
 A remote computer assigned to one teammate, with its own files and processes, separate from that teammate's Workspace on the Mac.
-_Avoid_: Remote workspace (for the computer itself), shared VM
+_Avoid_: Remote workspace (that is a folder on the person's own machine), shared VM
 
 **Ask first**:
 The default permission: every command and every page waits for the person's Run or Deny.

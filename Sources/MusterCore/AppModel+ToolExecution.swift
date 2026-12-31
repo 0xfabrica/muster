@@ -92,6 +92,12 @@ extension AppModel {
         // Guide and Preview modes allow zero mutations through any tool, including connectors,
         // workspace writes, commands and handoffs (ADR 0058).
         guard canContinue(scope) else { return .text("Stopped.") }
+        if isServer, scope.destination.isLocal { return .text("Error: \(DestinationError.nowhereHere.localizedDescription)") }
+        // Before anything else, and whatever was offered: away from this Mac only what runs there.
+        let isServerTool = isServer && scope.destination.remote != nil && DestinationPolicy.serverTools.contains(call.name) && connectors[call.name] == nil
+        guard isServerTool || DestinationPolicy.allows(call.name, isConnector: connectors[call.name] != nil, on: scope.destination) else {
+            return .text(DestinationPolicy.refusal(call.name))
+        }
         // Remember the call for the approval card this step may show, so it can outlive a quit
         // (ADR 0064). Cleared when the tool ends; parallel reads never show a card.
         activeToolCall[asker.id] = call
@@ -147,9 +153,9 @@ extension AppModel {
         case "update_plan": return .text(usePlan(call, as: asker))
         case "read_output": return .text(await useReadOutput(call, as: asker))
         case "search_history", "read_history": return .text(useHistory(call, as: asker))
-        case "job_output", "job_kill", "job_list": return .text(await useJobs(call, as: asker))
+        case "job_output", "job_kill", "job_list": return .text(isServer ? await useServerJobs(call, as: asker) : await useJobs(call, as: asker))
         case "list_files", "find_files", "read_file", "write_file", "edit_file", "search_files", "read_git", "run_command", "read_web":
-            return .text(await useWorkspace(call, as: asker))
+            return .text(await useWorkspace(call, as: asker, at: scope.destination))
         case "remember", "forget":
             return .text(useMemory(call, as: asker))
         case "scratchpad_list", "scratchpad_add", "scratchpad_update", "scratchpad_remove":
@@ -236,6 +242,11 @@ extension AppModel {
             $0.name.compare(arguments.teammate, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
         }) else {
             return "Nobody called \(arguments.teammate). Your teammates are: \(others.map(\.name).joined(separator: ", "))."
+        }
+        // Work does not pass between this Mac and a remote workspace, either way: what comes back
+        // from another machine would reach a teammate that can act here.
+        guard worksOnThisMac(asker.id), worksOnThisMac(target.id) else {
+            return "Error: \(worksOnThisMac(target.id) ? asker.name : target.name) works in a remote workspace, where handoffs are not available."
         }
         guard !isStreaming(target.id) else {
             return "\(target.name) is busy with something else right now. Do it yourself or ask again later."
@@ -382,7 +393,7 @@ extension AppModel {
     }
 
     func askTeammateTool(for agent: Agent) -> ToolSpec {
-        let names = rest.agents.filter { $0.id != agent.id }.map { JSONValue.string($0.name) }
+        let names = rest.agents.filter { $0.id != agent.id && $0.destination.isLocal }.map { JSONValue.string($0.name) }
         return ToolSpec(
             name: "ask_teammate",
             description: "Hand a question or a piece of work to a teammate. They answer with their own model, instructions and memory, and their answer comes back to you. Set background to true for long work that should not block you: the call returns at once and their answer comes later as a message in this chat.",

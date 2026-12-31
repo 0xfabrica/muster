@@ -142,7 +142,7 @@ struct TeammateWorkView: View {
 
     private func open(_ item: WorkItem) {
         if item.kind == .file, let path = item.path,
-           let url = try? model.workspace(for: agent.id).resolve(path),
+           let url = try? model.localWorkspace(for: agent.id)?.resolve(path),
            FileManager.default.fileExists(atPath: url.path) {
             NSWorkspace.shared.open(url)
             return

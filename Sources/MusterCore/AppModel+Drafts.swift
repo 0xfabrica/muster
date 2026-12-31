@@ -109,9 +109,9 @@ extension AppModel {
 
         // Pictures are resolved once, here, and only inside the teammate's folder: the card shows
         // what the teammate can already read, never any other file on the Mac.
-        let root = agent.projectURL ?? workspace(for: agent.id).root
+        let root = localWorkspace(for: agent.id)?.root
         func preview(_ item: MediaArg?) -> MediaPreview? {
-            guard let item else { return nil }
+            guard let item, let root else { return nil }
             return MediaPreview.resolved(path: item.path, caption: item.caption, in: root)
         }
         func named(_ item: MediaArg?) -> Bool {

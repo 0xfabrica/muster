@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// A provider's stream read off the main actor and handed over in as few pieces as possible.
 /// Words wait in a queue, joined into one `.text`; everything else keeps its order. The reader

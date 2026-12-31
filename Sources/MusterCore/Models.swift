@@ -31,6 +31,12 @@ public struct Agent: Codable, Identifiable, Equatable, Sendable {
     public var skills: [String]
     /// A folder of the person's (a code project, say) the teammate works in instead of its own.
     public var project: String?
+    /// Where its tools act (ADR 0075). Changed only through `AppModel.setDestination`, which stops
+    /// what was under way and drops what was approved for the old one.
+    public internal(set) var destination: Destination = .local
+    /// Goes up when the teammate moves or what it may do without asking changes, so a copy an
+    /// editor took earlier can be told apart. Copies do not outlive a launch, so it is not saved.
+    var accessRevision = 0
     /// When another teammate hands it work, its answer waits for the person's OK before going back.
     public var holdsWork: Bool
     /// A shape the person imported, drawn instead of `look` when set.
@@ -113,9 +119,9 @@ public struct Agent: Codable, Identifiable, Equatable, Sendable {
         self.computerModel = computerModel
     }
 
-    /// The project folder, when it still exists.
+    /// The project folder, when it still exists and the teammate works on this Mac.
     public var projectURL: URL? {
-        guard let project else { return nil }
+        guard destination.isLocal, let project else { return nil }
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: project, isDirectory: &isFolder), isFolder.boolValue else { return nil }
         return URL(fileURLWithPath: project, isDirectory: true)
@@ -132,7 +138,7 @@ public struct Agent: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, name, role, instructions, providerID, model, symbol, tint, look, eyeStyle, avatarFinish
         case trustsWeb, fullAccess, connectors, skills, project, holdsWork, customLook
-        case isPinned, isHidden, backupProviderID, backupModel, reasoningEffort, heartbeat, googleAccountID, daytonaEnabled, scratchpad, computerProviderID, computerModel
+        case isPinned, isHidden, backupProviderID, backupModel, reasoningEffort, heartbeat, googleAccountID, daytonaEnabled, scratchpad, computerProviderID, computerModel, destination
     }
 
     /// Fields added after the first release decode with defaults, so older state files still open.
@@ -167,6 +173,7 @@ public struct Agent: Codable, Identifiable, Equatable, Sendable {
         scratchpad = try container.decodeIfPresent([ScratchItem].self, forKey: .scratchpad) ?? []
         computerProviderID = try container.decodeIfPresent(UUID.self, forKey: .computerProviderID)
         computerModel = try container.decodeIfPresent(String.self, forKey: .computerModel)
+        destination = try container.decodeDestination(forKey: .destination)
     }
 
     /// The avatar color a new teammate gets: the first one nobody uses yet.
@@ -532,6 +539,10 @@ public struct Activity: Codable, Equatable, Sendable {
     public var desktopConsent: DesktopConsentDetail?
     /// Pictures, videos and sounds this step left in the workspace, shown under it.
     public var files: [String]?
+    /// Where it runs and what became of it, for a step in a remote workspace.
+    public var remote: RemoteStep?
+    /// The card of the step this one puts back, for a Restore in a remote workspace.
+    public var restores: UUID?
 
     public init(
         kind: Kind,
@@ -960,7 +971,19 @@ public struct Conversation: Codable, Equatable, Sendable {
         return Array(newestFirst.prefix(eligibleCount - drop).reversed())
     }
 
-    public func turns(instructions: String, names: [UUID: String] = [:], window: Int = Conversation.window) -> [ChatTurn] {
+    private static func shown(_ messages: ArraySlice<ChatMessage>, window: Int) -> [ChatMessage] {
+        windowed(messages, matching: { !$0.isError && $0.contextNote == nil }, window: window)
+    }
+
+    /// The messages a brain is shown. The rest of the conversation it does not know of.
+    var shownIDs: Set<UUID> {
+        let cut = messages.lastIndex { $0.contextNote?.kind == .rewritten && $0.contextNote?.summary != nil }
+        return Set(Self.shown(messages[(cut.map { $0 + 1 } ?? 0)...], window: Self.window).map(\.id))
+    }
+
+    public func turns(
+        instructions: String, names: [UUID: String] = [:], window: Int = Conversation.window, omittingCards: Set<UUID> = []
+    ) -> [ChatTurn] {
         var turns: [ChatTurn] = []
         if !instructions.isEmpty {
             turns.append(ChatTurn(role: .system, content: instructions))
@@ -972,9 +995,11 @@ public struct Conversation: Codable, Equatable, Sendable {
             turns.append(ChatTurn(role: .user, content: "[Muster harness] The conversation so far, compacted:\n\(summary)"))
             shown = messages[(cut + 1)...]
         }
-        for message in Self.windowed(shown, matching: { !$0.isError && $0.contextNote == nil }, window: window) {
+        for message in Self.shown(shown, window: window) {
             if let activity = message.activity {
-                turns.append(ChatTurn(role: .assistant, content: activity.transcript))
+                if !omittingCards.contains(message.id) {
+                    turns.append(ChatTurn(role: .assistant, content: activity.transcript))
+                }
             } else if let draft = message.draft {
                 turns.append(ChatTurn(role: .assistant, content: draft.transcript))
             } else if let choice = message.choice {
@@ -1175,6 +1200,10 @@ public struct AppState: Codable, Equatable, Sendable {
     public var pendingApprovals: [PendingApprovalRecord]
     /// Connected X (Twitter) API v2 metadata. Tokens and keys live only in the Keychain.
     public var xAccount: XAccount?
+    /// Remote workspaces the person set up (ADR 0075).
+    public internal(set) var remoteWorkspaces: [RemoteWorkspace] = []
+    /// Only in Muster Server's file (ADR 0078).
+    public internal(set) var server: ServerRecord?
 
     public init(
         providers: [ProviderConfig],
@@ -1235,7 +1264,7 @@ public struct AppState: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case providers, agents, conversations, rooms, memories, routines, connectors, userName, userAbout, macApps, speech, chatGPT, google, computerUse, logins, cards, readUpTo, telegram, slack, folders, addresses, mailAccounts, usage, calendarFeedPort, webhookPort, daytonaComputers, onboardingCompleted, pendingApprovals, xAccount
+        case providers, agents, conversations, rooms, memories, routines, connectors, userName, userAbout, macApps, speech, chatGPT, google, computerUse, logins, cards, readUpTo, telegram, slack, folders, addresses, mailAccounts, usage, calendarFeedPort, webhookPort, daytonaComputers, onboardingCompleted, pendingApprovals, xAccount, remoteWorkspaces, server
     }
 
     /// Fields added after the first release decode with defaults, so older state files still open.
@@ -1270,6 +1299,9 @@ public struct AppState: Codable, Equatable, Sendable {
         onboardingCompleted = try container.decodeIfPresent(Bool.self, forKey: .onboardingCompleted) ?? true
         pendingApprovals = try container.decodeIfPresent([PendingApprovalRecord].self, forKey: .pendingApprovals) ?? []
         xAccount = try container.decodeIfPresent(XAccount.self, forKey: .xAccount)
+        remoteWorkspaces = ((try? container.decodeIfPresent(ReadableEntries<RemoteWorkspace>.self, forKey: .remoteWorkspaces))?.entries ?? [])
+            .filter { RemoteWorkspace.isUsable(root: $0.root) }
+        server = try container.decodeIfPresent(ServerRecord.self, forKey: .server)
     }
 
     /// First launch: the provider presets and a lead to talk to.
@@ -1408,7 +1440,9 @@ public struct AppState: Codable, Equatable, Sendable {
         let knownAgents = Set(state.agents.map(\.id))
         var seen = Set<UUID>()
         state.pendingApprovals = state.pendingApprovals.filter { record in
-            guard knownAgents.contains(record.agentID),
+            // One in a remote workspace was for a connection that is gone, so it is asked for again.
+            // A server keeps the step itself, which needs no connection to stay the same.
+            guard knownAgents.contains(record.agentID), record.destination.isLocal || (state.server != nil && record.step != nil),
                   let card = state.conversation(for: record.agentID).messages.first(where: { $0.id == record.id }),
                   card.activity?.status == (record.queuedAt == nil ? .waiting : .running)
             else { return false }
@@ -1426,8 +1460,13 @@ public struct AppState: Codable, Equatable, Sendable {
                     state.conversations[index].cutOff = (state.conversations[index].cutOff ?? [])
                         + ["\(activity.kind.rawValue): \(activity.subject)"]
                 }
+                let remote = state.conversations[index].messages[row].activity?.remote
                 state.conversations[index].messages[row].activity?.status = .failed
-                state.conversations[index].messages[row].activity?.output = "Interrupted when Muster quit."
+                state.conversations[index].messages[row].activity?.output = switch remote?.fate {
+                case .sent?: "Muster quit before it heard how this ended. It may have run."
+                case .notSent?: "Not run: Muster quit while this waited. Ask for it again."
+                default: "Interrupted when Muster quit."
+                }
             }
             // Nobody waits on a held answer after a restart: it stays back.
             for row in state.conversations[index].messages.indices

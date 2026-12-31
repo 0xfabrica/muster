@@ -1,5 +1,7 @@
-import CryptoKit
 import Foundation
+#if os(macOS)
+import CryptoKit
+#endif
 
 /// Typed contracts for Other apps observation, capture, execution and outcomes (ADR 0058).
 /// Keeps backend availability separate from `toolURL()` and lets native and legacy backends

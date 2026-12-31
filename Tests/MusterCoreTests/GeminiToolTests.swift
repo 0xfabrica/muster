@@ -56,7 +56,7 @@ struct GeminiToolTests {
         return (text, calls)
     }
 
-    @Test func aCallLeavesAsAToolCallAndTheSameProcessGoesOnWithItsResult() async throws {
+    @Test(.needsAMac) func aCallLeavesAsAToolCallAndTheSameProcessGoesOnWithItsResult() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let provider = try provider()
         var turns = [ChatTurn(role: .system, content: "Be brief."), ChatTurn(role: .user, content: "Read a.txt")]
@@ -79,7 +79,7 @@ struct GeminiToolTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: runs.path).isEmpty)
     }
 
-    @Test func wordsWrittenMeanwhileStartAgainWithTheWholeConversation() async throws {
+    @Test(.needsAMac) func wordsWrittenMeanwhileStartAgainWithTheWholeConversation() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let provider = try provider()
         var turns = [ChatTurn(role: .user, content: "Read a.txt")]
@@ -97,7 +97,7 @@ struct GeminiToolTests {
         if let old = pids.first { await eventually { kill(old, 0) != 0 } }
     }
 
-    @Test func droppingTheAnswerStopsTheProcess() async throws {
+    @Test(.needsAMac) func droppingTheAnswerStopsTheProcess() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         var provider: LocalBrainProvider? = try provider()
         _ = try await collect(try #require(provider), [ChatTurn(role: .user, content: "Read a.txt")])
@@ -109,7 +109,7 @@ struct GeminiToolTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: runs.path).isEmpty)
     }
 
-    @Test func onlyMustersServerIsAllowed() throws {
+    @Test(.needsAMac) func onlyMustersServerIsAllowed() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         func write(_ path: String, _ text: String) throws {
             let file = directory.appendingPathComponent(path)

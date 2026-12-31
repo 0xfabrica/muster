@@ -1,6 +1,8 @@
 import Foundation
+#if os(macOS)
 import Network
 import Security
+#endif
 
 /// Connection details for one teammate's scoped Muster MCP bridge endpoint on 127.0.0.1.
 public struct MCPBridgeEndpoint: Equatable, Sendable {
@@ -13,6 +15,7 @@ public struct MCPBridgeEndpoint: Equatable, Sendable {
     }
 }
 
+#if os(macOS)
 /// Lightweight local Streamable HTTP MCP server on 127.0.0.1 that exposes Muster's crew tools
 /// (handoffs, shared memory, room posts, Daytona) to local coding CLIs running in `.ownTools` mode
 /// (Claude Code, Codex, OpenCode; ADR 0057). Secured with a random per-session 256-bit bearer token
@@ -264,3 +267,4 @@ public final class MusterMCPBridge: @unchecked Sendable {
         connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
     }
 }
+#endif

@@ -44,8 +44,9 @@ struct ChatView: View {
         guard !matches.isEmpty else { return nil }
         return matches[min(max(findMatchIndex, 0), matches.count - 1)]
     }
-    /// Where this chat's file paths are relative to: its project, else its own workspace.
-    private var fileRoot: URL { agent.projectURL ?? model.workspace(for: agent.id).root }
+    /// Where this chat's file paths are relative to: its project, else its own workspace. Nil for a
+    /// remote one, whose paths are not files here.
+    private var fileRoot: URL? { model.localWorkspace(for: agent.id)?.root }
     private var isStreaming: Bool { model.isStreaming(agent.id) }
 
     var body: some View {

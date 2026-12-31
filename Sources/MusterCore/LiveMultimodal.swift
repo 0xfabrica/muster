@@ -1,3 +1,5 @@
+import Foundation
+#if os(macOS)
 import AppKit
 import ApplicationServices
 @preconcurrency import AVFoundation
@@ -5,11 +7,11 @@ import CoreGraphics
 import CoreImage
 import CoreVideo
 import CryptoKit
-import Foundation
 import ImageIO
 import ScreenCaptureKit
 import Speech
 import UniformTypeIdentifiers
+#endif
 
 /// Ephemeral, memory-only multimodal capture and playback for Muster Full Live (Spec 0006, ADR 0061):
 /// - `SystemLiveScreenCapturer`: throttled ScreenCaptureKit display capture (1–3 fps JPEG,
@@ -116,6 +118,7 @@ public enum LiveScreenCoordinateMapper {
     /// The frontmost app's front window in global Quartz points. Reads bounds only, which needs no
     /// Screen Recording permission.
     static func frontWindowBounds() -> CGRect? {
+#if os(macOS)
         guard let processID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               processID != ProcessInfo.processInfo.processIdentifier,
               let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
@@ -124,10 +127,14 @@ public enum LiveScreenCoordinateMapper {
             ($0[kCGWindowOwnerPID as String] as? Int32) == processID && ($0[kCGWindowLayer as String] as? Int) == 0
         }
         return (front?[kCGWindowBounds as String] as? [String: Any]).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }
+#else
+        nil
+#endif
     }
 
     /// Every display in global Quartz points, as `CGEvent` places them.
     static func activeDisplays() -> [DesktopRect] {
+#if os(macOS)
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var count: UInt32 = 0
         guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success else { return [] }
@@ -135,6 +142,9 @@ public enum LiveScreenCoordinateMapper {
             let bounds = CGDisplayBounds(id)
             return DesktopRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height, displayID: id)
         }
+#else
+        []
+#endif
     }
 
     private static func clamp(x: Double, y: Double, into display: DesktopRect) -> (x: Double, y: Double) {
@@ -148,6 +158,7 @@ public enum LiveScreenCoordinateMapper {
 
 // MARK: In-RAM secure-field pixel masking
 
+#if os(macOS)
 public enum LiveScreenMasker {
     /// Paints opaque black rectangles over any known protected / password control rectangles
     /// strictly in memory before JPEG encoding so secret fields never leave the Mac.
@@ -197,6 +208,7 @@ public enum LiveScreenMasker {
         return ctx.makeImage()
     }
 }
+#endif
 
 // MARK: Change-gated ephemeral screen ring (0 ms latest frame lookup on turn)
 
@@ -300,6 +312,7 @@ public struct LiveReadinessReport: Equatable, Sendable {
 
     /// Queries current macOS authorization statuses WITHOUT triggering any system permission dialogs.
     public static func probeCurrent(locale: Locale = .current) -> LiveReadinessReport {
+#if os(macOS)
         let mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         let speech = SFSpeechRecognizer.authorizationStatus() == .authorized
         let rec = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer()
@@ -315,6 +328,12 @@ public struct LiveReadinessReport: Equatable, Sendable {
             screenRecordingGranted: screen,
             cameraAuthorized: cam
         )
+#else
+        LiveReadinessReport(
+            microphoneAuthorized: false, speechAuthorized: false, onDeviceSpeechAvailable: false,
+            accessibilityTrusted: false, screenRecordingGranted: false, cameraAuthorized: false
+        )
+#endif
     }
 }
 
@@ -330,6 +349,7 @@ public extension LiveScreenFrameCapturing {
     }
 }
 
+#if os(macOS)
 /// Real macOS 14+ ScreenCaptureKit full-display ephemeral capturer for Full Live (ADR 0061).
 /// Strictly memory-only, excludes Muster's own floating HUD if desired, validates JPEG header,
 /// and fails closed when Screen Recording permission is absent.
@@ -420,6 +440,7 @@ public struct SystemLiveScreenCapturer: LiveScreenFrameCapturing {
         return nil
     }
 }
+#endif
 
 // MARK: Ephemeral In-Memory Camera Capturer (AVCaptureSession)
 
@@ -441,6 +462,7 @@ public protocol LiveCameraCapturing: AnyObject, Sendable {
     func stop()
 }
 
+#if os(macOS)
 /// Real macOS `AVCaptureSession` ephemeral camera capturer (ADR 0061).
 /// Frames live strictly in RAM (never saved to disk), throttled to 1–2 fps, and hardware capture
 /// stops immediately on `stop()`, turning off the Mac's camera indicator LED.
@@ -616,6 +638,7 @@ public final class AVCaptureSessionCameraCapturer: NSObject, LiveCameraCapturing
         }
     }
 }
+#endif
 
 // MARK: Native Gemini Live 24 kHz PCM16 audio output player with instant barge-in
 
@@ -624,6 +647,7 @@ public protocol LiveAudioOutputPlaying: AnyObject, Sendable {
     func stopImmediately()
 }
 
+#if os(macOS)
 /// Plays Gemini Live native 24 kHz mono PCM16 audio responses via `AVAudioEngine` +
 /// `AVAudioPlayerNode`, stopping immediately on user barge-in, kill-switch, or close.
 public final class LivePCM24AudioPlayer: LiveAudioOutputPlaying, @unchecked Sendable {
@@ -683,3 +707,4 @@ public final class LivePCM24AudioPlayer: LiveAudioOutputPlaying, @unchecked Send
         }
     }
 }
+#endif

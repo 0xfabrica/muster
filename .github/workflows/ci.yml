@@ -32,3 +32,33 @@ jobs:
       # SwiftPM builds both executables and both test targets in the same graph.
       - name: Build and run offline tests
         run: ./scripts/test-shards.sh
+
+  linux:
+    name: Engine and server (Linux)
+    runs-on: ubuntu-24.04
+    container: swift:6.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and run every test that does not need a Mac
+        run: ./scripts/test-linux.sh
+
+  server-lab:
+    name: Muster Server in containers (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: The workspace's own tests
+        run: python3 -B remote/test_workspace.py
+
+      - name: Build the images
+        run: scripts/server-lab.py build
+
+      # Kills it in the middle, fills its disk, and looks for its key from a workspace. Nothing in it has a way out.
+      - name: Try to break it
+        run: scripts/server-lab.py test

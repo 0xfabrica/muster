@@ -1,6 +1,8 @@
+import Foundation
+#if os(macOS)
 import Contacts
 import EventKit
-import Foundation
+#endif
 
 /// Apps on the Mac a teammate can use through Apple's own frameworks, each switched on in Settings.
 public enum MacApp: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -117,6 +119,7 @@ public enum MacAppsError: Error, LocalizedError, Equatable {
     }
 }
 
+#if os(macOS)
 /// The real thing: EventKit for Calendar and Reminders, the Contacts framework for Contacts.
 public final class SystemMacApps: MacAppsBridge, @unchecked Sendable {
     private let lock = NSLock()
@@ -252,6 +255,7 @@ public final class SystemMacApps: MacAppsBridge, @unchecked Sendable {
         }
     }
 }
+#endif
 
 /// Dates as models write them, read in the Mac's time zone: "2026-11-04", "2026-11-04T10:00",
 /// "2026-11-04T10:00:00", or any of those with a Z or an offset.

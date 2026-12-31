@@ -5,6 +5,8 @@ import SwiftUI
 /// A command or a page read in one line: what ran, how it ended, and its output on a click.
 struct RunLine: View {
     let activity: Activity
+    /// The remote workspace it ran in, if not on this Mac.
+    var place: String?
     /// The subject as the line shows it; opened, the whole command.
     let shown: String
     @State private var expanded = false
@@ -34,6 +36,13 @@ struct RunLine: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 8)
+                    if let place {
+                        Label(place, systemImage: "server.rack")
+                            .font(Theme.caption)
+                            .foregroundStyle(Theme.tertiary)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
                     Group {
                         if activity.status == .running {
                             ProgressView().controlSize(.mini)

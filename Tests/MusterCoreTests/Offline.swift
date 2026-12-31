@@ -1,5 +1,5 @@
 import Foundation
-import MusterCore
+@testable import MusterCore
 import Testing
 
 /// Tests never leave the Mac. `AppModel`'s own defaults are the real ways out (brains, connectors,
@@ -75,7 +75,15 @@ extension AppModel {
         model.makeLiveListener = { Offline.LiveListener() }
         model.liveAppLauncher = Offline.AppLauncher()
         model.makeLiveRealtimeTransport = { _ in Offline.RealtimeTransport() }
+        model.makeRemoteTransport = { _ in Offline.RemoteServer() }
+        model.scanRemoteHostKey = { throw Offline.leaving("scanRemoteHostKey", URL(string: "ssh://\($0.host)")) }
         return model
+    }
+
+    /// The folder on this Mac of a teammate that works here, as nearly every test's does.
+    func workspace(for agentID: UUID) -> Workspace {
+        guard let space = localWorkspace(for: agentID) else { fatalError("This teammate works in a remote workspace.") }
+        return space
     }
 }
 
@@ -99,6 +107,12 @@ enum Offline {
         func stream(model: String, turns: [ChatTurn], tools: [ToolSpec]) -> AsyncThrowingStream<StreamEvent, Error> {
             let left = Offline.leaving("the \(name) brain (\(model))", url)
             return AsyncThrowingStream { $0.finish(throwing: left) }
+        }
+    }
+
+    struct RemoteServer: RemoteTransport {
+        func exchange(_ request: Data, timeout: TimeInterval) async throws -> Data {
+            throw Offline.leaving("a remote workspace", nil)
         }
     }
 
@@ -144,5 +158,73 @@ enum Offline {
         }
         func cancelActiveResponse() async {}
         func disconnect() {}
+    }
+}
+
+/// Synthetic CallListening fake for deterministic push-to-talk tests (Phase 3).
+final class SyntheticPushToTalkListener: CallListening, @unchecked Sendable {
+    private let lock = NSLock()
+    private var response: Result<String?, any Error>
+    private var continuation: CheckedContinuation<String?, any Error>?
+    private var _stoppedCount = 0
+    private var waitForStop: Bool
+
+    init(transcript: String? = nil, error: (any Error)? = nil, waitForStop: Bool = true) {
+        if let error {
+            self.response = .failure(error)
+        } else {
+            self.response = .success(transcript)
+        }
+        self.waitForStop = waitForStop
+    }
+
+    var stoppedCount: Int { lock.withLock { _stoppedCount } }
+
+    func listen(level: @escaping @Sendable (Double) -> Void) async throws -> String? {
+        level(0.42)
+        if !lock.withLock({ waitForStop }) {
+            return try lock.withLock { response }.get()
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                let immediate: Result<String?, any Error>? = lock.withLock {
+                    if _stoppedCount > 0 {
+                        return response
+                    }
+                    continuation = cont
+                    return nil
+                }
+                if let immediate { cont.resume(with: immediate) }
+            }
+        } onCancel: {
+            let pending: CheckedContinuation<String?, any Error>? = lock.withLock {
+                let c = continuation
+                continuation = nil
+                return c
+            }
+            pending?.resume(throwing: CancellationError())
+        }
+    }
+
+    func stop() {
+        let (pending, res) = lock.withLock { () -> (CheckedContinuation<String?, any Error>?, Result<String?, any Error>) in
+            _stoppedCount += 1
+            let c = continuation
+            continuation = nil
+            return (c, response)
+        }
+        pending?.resume(with: res)
+    }
+}
+
+extension Trait where Self == ConditionTrait {
+    /// About something only a Mac has: its shell and fence, its Keychain and browser, or the little servers for
+    /// this Mac alone. On Linux it says that it was skipped.
+    static var needsAMac: Self {
+        #if os(macOS)
+        .enabled(if: true)
+        #else
+        .disabled("It needs a Mac")
+        #endif
     }
 }

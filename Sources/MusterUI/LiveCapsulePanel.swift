@@ -433,7 +433,7 @@ public struct LiveCapsuleView: View {
             // Inline approval card when the Live teammate needs explicit confirmation (never voice-approved).
             if let pending {
                 LiveApprovalBanner(activity: pending.activity) { approve in
-                    model.resolveApproval(pending.id, approve: approve)
+                    model.answerApproval(pending.id, of: agent.id, approve: approve)
                 }
             }
 
@@ -945,6 +945,7 @@ private struct LiveApprovalBanner: View {
         if let consent = activity.desktopConsent, consent.purpose == .sendCaptureToProvider {
             return "Send"
         }
+        if activity.remote != nil { return "Review" }
         if activity.kind == .picture { return "Make" }
         return [.command, .operate, .fillLogin, .fillCard, .fillAddress].contains(activity.kind) ? "Run" : "Allow"
     }

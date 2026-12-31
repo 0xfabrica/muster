@@ -114,7 +114,9 @@ public enum Microcompaction {
         var cleared = 0
         var out = turns
         for index in results where !keptResults.contains(index) && index < firstKeptTurn {
-            guard let content = turns[index].content, content.count > minimum, !content.hasPrefix(mark) else { continue }
+            guard let content = turns[index].content, content.count > minimum, !content.hasPrefix(mark),
+                  !content.hasPrefix(StepReport.headingPrefix), turns[index].toolCallID?.hasPrefix(StepReport.callIDPrefix) != true
+            else { continue }
             let tool = turns[index].toolCallID.flatMap { names[$0] } ?? "a tool"
             out[index].content = "\(mark): \(content.count) characters, from \(tool). Re-run it or use read_output if it matters.]"
             cleared += 1

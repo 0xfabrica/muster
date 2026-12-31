@@ -1,5 +1,7 @@
-@preconcurrency import AVFoundation
 import Foundation
+#if os(macOS)
+@preconcurrency import AVFoundation
+#endif
 
 /// A short reply the person can hear. The words stay in the chat either way.
 public struct VoiceNote: Codable, Equatable, Sendable {
@@ -129,6 +131,7 @@ public enum SpeechRequest {
     }
 }
 
+#if os(macOS)
 /// The Mac's own voice.
 public final class MacVoice: NSObject, VoiceSpeaker, AVSpeechSynthesizerDelegate, @unchecked Sendable {
     private let synthesizer = AVSpeechSynthesizer()
@@ -246,3 +249,4 @@ public final class MacAudioPlayer: NSObject, AudioPlaying, AVAudioPlayerDelegate
         continuation?.resume()
     }
 }
+#endif

@@ -464,6 +464,9 @@ public final class StdioTransport: MCPTransport, @unchecked Sendable {
     private var stderr = ""
 
     public init(configuration: Configuration) {
+        #if !os(macOS)
+        BrokenPipes.areOnlyErrors
+        #endif
         self.configuration = configuration
         (incoming, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
     }

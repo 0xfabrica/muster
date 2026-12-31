@@ -1,7 +1,9 @@
-import Darwin
 import Foundation
 import MusterCore
 import Testing
+#if os(macOS)
+import Darwin
+#endif
 
 // MARK: - JSON helpers for the wire
 
@@ -580,7 +582,7 @@ struct MCPStdioTests {
         return script
     }
 
-    @Test func talksToARealServerAndStopsIt() async throws {
+    @Test(.needsAMac) func talksToARealServerAndStopsIt() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let script = try writeServerScript()
         let pidFile = directory.appendingPathComponent("server.pid")

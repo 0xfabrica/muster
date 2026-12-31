@@ -50,6 +50,7 @@ struct ActivityCard: View {
 
     private var title: String {
         let waiting = activity.status == .waiting
+        if let step = activity.remote, activity.status != .done { return remoteTitle(step, waiting: waiting) }
         return switch activity.kind {
         case .command:
             if activity.jobID != nil, activity.jobLine == true {
@@ -107,6 +108,27 @@ struct ActivityCard: View {
             activity.subject.hasPrefix("Run remote command: ")
                 ? (waiting ? "Wants to run a remote command" : "Ran a remote command")
                 : activity.subject
+        }
+    }
+
+    /// A step in a remote workspace, before it is done or when it was not: what it wants, or what
+    /// is known of it. Never as done.
+    private func remoteTitle(_ step: RemoteStep, waiting: Bool) -> String {
+        let (what, then): (String, String) = switch activity.kind {
+        case .command: ("run a command", "run a command")
+        case .read: ("read a file", "read a file")
+        case .write: activity.restores != nil ? ("put a file back", "put a file back") : ("write a file", "written a file")
+        case .edit: ("change a file", "changed a file")
+        case .search: ("search the files", "searched the files")
+        case .git: ("read the git \(activity.subject)", "read the git \(activity.subject)")
+        default: ("look through the files", "looked through the files")
+        }
+        if waiting { return "Wants to \(what)" }
+        if activity.status == .running { return "Asked to \(what)" }
+        if activity.status == .denied { return "Did not \(what)" }
+        return switch step.fate {
+        case .sent, .unknown: "May have \(then)"
+        case .notSent, .known: activity.commandExitCode == nil ? "Did not \(what)" : "Ran a command"
         }
     }
 
@@ -321,17 +343,18 @@ struct ActivityCard: View {
             .foregroundStyle(Theme.tertiary)
             .padding(.leading, 4)
         } else if activity.kind == .write, activity.status == .done,
-           let file = try? model.workspace(for: agentID).resolve(activity.subject),
+           let file = try? model.localWorkspace(for: agentID)?.resolve(activity.subject),
            FileManager.default.fileExists(atPath: file.path) {
             VStack(alignment: .leading, spacing: 4) {
                 FileCard(url: file)
                 RestoreButton(message: message, activity: activity, agentID: agentID, label: "Restore")
                     .padding(.leading, 4)
             }
-        } else if activity.status == .done, let output = activity.output, !output.isEmpty,
+        } else if activity.status == .done, let output = activity.remote?.preview ?? activity.output, !output.isEmpty,
                   activity.kind == .edit || (activity.kind == .git && ["diff", "show"].contains(activity.subject)) {
             VStack(alignment: .leading, spacing: 4) {
                 CodeBlock(language: "diff", code: output, title: title).equatable()
+                if let step = activity.remote { RemotePlaceLabel(step: step).padding(.leading, 4) }
                 if activity.kind == .edit {
                     RestoreButton(message: message, activity: activity, agentID: agentID, label: "Restore")
                         .padding(.leading, 4)
@@ -349,8 +372,8 @@ struct ActivityCard: View {
             }
             .frame(maxWidth: Theme.cardWidth, alignment: .leading)
         } else if Self.runsInALine(activity) {
-            RunLine(activity: activity, shown: activity.kind == .command
-                ? Activity.command(activity.subject, shownIn: model.workspace(for: agentID).root) : activity.subject)
+            let root = activity.kind == .command ? model.localWorkspace(for: agentID)?.root : nil
+            RunLine(activity: activity, place: activity.remote?.name, shown: root.map { Activity.command(activity.subject, shownIn: $0) } ?? activity.subject)
         } else if (activity.kind == .schedule || activity.kind == .unschedule), activity.status == .done {
             // Routine created, edited, paused, resumed or cancelled: centered quiet divider, clickable to inspect routines.
             let verb: String = switch (activity.kind, activity.routineChange) {
@@ -404,8 +427,9 @@ struct ActivityCard: View {
                     .font(Theme.rowDetail)
                     .lineLimit(2)
                     .help(activity.kind == .search ? activity.subject : "")
+                if let step = activity.remote { RemotePlaceLabel(step: step) }
                 // Show only finds a file that is still there.
-                if activity.kind == .write, let file = try? model.workspace(for: agentID).resolve(activity.subject),
+                if activity.kind == .write, let file = try? model.localWorkspace(for: agentID)?.resolve(activity.subject),
                    FileManager.default.fileExists(atPath: file.path) {
                     Button("Show") { reveal() }
                         .buttonStyle(.textLink)
@@ -444,12 +468,16 @@ struct ActivityCard: View {
                     Button("Stop") { model.stopJob(job) }
                         .buttonStyle(.pill)
                         .help("Stop \(job) and everything it started")
+                } else if let fate = activity.remote?.fate, activity.status == .failed, fate == .sent || fate == .unknown {
+                    Text("Not known").font(Theme.rowDetail).foregroundStyle(Theme.tint(.amber))
                 } else if activity.jobID == nil || activity.status == .waiting {
                     StatusBadge(status: activity.status, handOver: activity.kind == .handOver)
                 }
             }
 
-            if activity.kind == .loginRequest {
+            if let step = activity.remote {
+                RemoteStepDetail(message: message, activity: activity, step: step, agentID: agentID)
+            } else if activity.kind == .loginRequest {
                 if activity.status == .waiting {
                     if let reason = activity.reason, !reason.isEmpty {
                         Text(reason.sentenceStart).font(Theme.rowDetail).foregroundStyle(Theme.secondary)
@@ -493,14 +521,14 @@ struct ActivityCard: View {
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
-            if let reason = activity.reason, !reason.isEmpty, activity.status == .waiting, activity.kind != .loginRequest {
+            if let reason = activity.reason, !reason.isEmpty, activity.status == .waiting, activity.kind != .loginRequest, activity.remote == nil {
                 Text(reason.sentenceStart)
                     .font(Theme.rowDetail)
                     .foregroundStyle(Theme.secondary)
             }
 
-            if activity.kind == .loginRequest {
-                // The form carries its own buttons.
+            if activity.kind == .loginRequest || activity.remote != nil {
+                // The form and a remote step carry their own buttons.
                 EmptyView()
             } else if activity.status == .waiting, activity.kind == .handOver {
                 HStack(spacing: 8) {
@@ -557,6 +585,8 @@ struct ActivityCard: View {
     static func runsInALine(_ activity: Activity) -> Bool {
         (activity.kind == .command || activity.kind == .web) && activity.jobID == nil
             && [.running, .done, .failed].contains(activity.status)
+            // One nobody knows the end of keeps its card, with the way to ask.
+            && (activity.remote == nil || activity.status == .done || activity.commandExitCode != nil)
     }
 
     /// The open app with this name, to bring forward for the person.
@@ -567,7 +597,7 @@ struct ActivityCard: View {
     }
 
     private func reveal() {
-        if let file = try? model.workspace(for: agentID).resolve(activity.subject) {
+        if let file = try? model.localWorkspace(for: agentID)?.resolve(activity.subject) {
             NSWorkspace.shared.activateFileViewerSelecting([file])
         }
     }

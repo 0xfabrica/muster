@@ -1,5 +1,7 @@
 import Foundation
+#if os(macOS)
 import ImageIO
+#endif
 
 public enum PhotoError: LocalizedError {
     case notAnImage
@@ -28,6 +30,7 @@ extension AppModel {
     /// Shrinks any picture macOS can read (HEIC, JPEG, PNG…) to a square-safe PNG beside the
     /// state file. The original stays where it was.
     public func setUserPhoto(from source: URL) throws {
+#if os(macOS)
         guard let image = CGImageSourceCreateWithURL(source as CFURL, nil),
               let thumbnail = CGImageSourceCreateThumbnailAtIndex(image, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -46,6 +49,9 @@ extension AppModel {
         _ = try? FileManager.default.removeItem(at: photoFile)
         try FileManager.default.moveItem(at: temporary, to: photoFile)
         photoVersion += 1
+#else
+        throw PhotoError.notAnImage
+#endif
     }
 
     public func removeUserPhoto() {

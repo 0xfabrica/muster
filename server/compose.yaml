@@ -1,0 +1,66 @@
+# Muster Server and one workspace beside it (ADR 0078, docs/muster-server.md). Build the images first:
+#   docker build -t muster-server -f server/Dockerfile .
+#   docker build -t muster-workspace remote
+# Then, in this folder: .env with the three values below, server.json and provider-key.
+#   MUSTER_WORKSPACE_ID    the workspace's id in server.json
+#   MUSTER_WORKSPACE_DISK  a file system of its own, with an end, owned by 10002:10000 (docs/remote-workspaces.md)
+#   MUSTER_DISK_LIMIT      its size in bytes
+name: muster
+
+x-held-in: &held-in
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+
+services:
+  # What a teammate's commands run in. It has the files, no network, and nothing of the server's.
+  workspace:
+    <<: *held-in
+    image: muster-workspace
+    command: ["/usr/bin/python3", "-I", "-B", "/opt/muster/workspace.py", "serve"]
+    user: "10002:10000"
+    network_mode: none
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    pids_limit: 256
+    shm_size: 1m
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=256m"]
+    environment:
+      MUSTER_ENVIRONMENT: ${MUSTER_WORKSPACE_ID:?}
+      MUSTER_ROOT: /workspace
+      MUSTER_DISK_LIMIT: ${MUSTER_DISK_LIMIT:?}
+    volumes:
+      - ${MUSTER_WORKSPACE_DISK:?}:/workspace
+      - socket:/run/muster
+
+  # The engine, the conversations and the key. It opens no port: its owner speaks to it with `docker exec`.
+  server:
+    <<: *held-in
+    image: muster-server
+    user: "10010:10010"
+    group_add: ["10000"]
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 2
+    pids_limit: 128
+    stop_grace_period: 20s
+    environment:
+      TZ: ${TZ:-UTC}
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m
+      - /run/muster-server:rw,nosuid,nodev,noexec,size=1m,uid=10010,gid=10010,mode=0700
+    volumes:
+      - data:/var/lib/muster
+      - ./server.json:/etc/muster/server.json:ro
+      - ./provider-key:/run/secrets/provider-key:ro
+      - socket:/run/workspace:ro
+
+volumes:
+  data:
+  socket:
+    driver: local
+    driver_opts: { type: tmpfs, device: tmpfs, o: "size=64k,uid=10002,gid=10000,mode=750" }

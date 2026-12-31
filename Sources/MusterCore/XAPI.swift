@@ -1,5 +1,7 @@
-import CryptoKit
 import Foundation
+#if os(macOS)
+import CryptoKit
+#endif
 
 /// Non-secret metadata for the user's connected X (Twitter) account. All tokens and keys live
 /// exclusively in the Keychain under `XAPI.SecretKey`, never in `state.json` or logs.
@@ -453,6 +455,7 @@ public enum XAPI {
         timestamp: String? = nil,
         nonce: String? = nil
     ) -> String? {
+#if os(macOS)
         guard let consumerKey = credentials.apiKey,
               let consumerSecret = credentials.apiSecret,
               let token = credentials.accessToken,
@@ -502,6 +505,10 @@ public enum XAPI {
             .joined(separator: ", ")
 
         return "OAuth \(headerParams)"
+#else
+        // Posting to X is not on Muster Server.
+        nil
+#endif
     }
 
     static func rfc3986(_ string: String) -> String {

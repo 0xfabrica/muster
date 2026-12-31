@@ -11,15 +11,27 @@ struct ComposerFooter: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            ProjectMenu(agent: agent) { hovering in
-                FooterLabel(symbol: "folder", title: agent.projectURL?.lastPathComponent ?? (compact ? "Folder" : "Work in a folder"), hovering: hovering)
-                    .frame(maxWidth: compact ? Theme.Conversation.shortFolderLimit : Theme.Conversation.folderLimit, alignment: .leading)
+            if let place = agent.destination.remote {
+                RemoteFooter(place: place, compact: compact)
+            } else if !agent.destination.isLocal {
+                FooterLabel(symbol: "questionmark.folder", title: "Choose where it works", hovering: false, chevron: false)
+                    .help("Choose it in this teammate's panel, under Works in. Nothing runs until then")
+            } else {
+                ProjectMenu(agent: agent) { hovering in
+                    FooterLabel(symbol: "folder", title: agent.projectURL?.lastPathComponent ?? (compact ? "Folder" : "Work in a folder"), hovering: hovering)
+                        .frame(maxWidth: compact ? Theme.Conversation.shortFolderLimit : Theme.Conversation.folderLimit, alignment: .leading)
+                }
             }
             Spacer(minLength: 8)
             if model.provider(agent.providerID)?.takesReasoningEffort == true {
                 EffortMenu(compact: compact, agent: agent)
             }
-            PermissionsMenu(agent: agent)
+            if agent.destination.isLocal {
+                PermissionsMenu(agent: agent)
+            } else {
+                FooterLabel(symbol: "hand.raised", title: "Asks every step", hovering: false, chevron: false)
+                    .help("In a remote workspace nothing runs without your yes, reads included")
+            }
             if LocalBrain(providerID: agent.providerID)?.requiresFullAccess == true {
                 InfoTip(title: BrainAccessCopy.title, text: BrainAccessCopy.explanation)
             }

@@ -127,6 +127,7 @@ struct AuditHarnessFixesTests {
         #expect(model.agent(agent.id) == nil)
     }
 
+#if os(macOS)
     @Test func roomFinishPreservesPictureOnlyUserMessage() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let provider = ScriptedProvider([[.text("Looks good.")]])
@@ -143,6 +144,7 @@ struct AuditHarnessFixesTests {
         let mine = messages.filter { $0.role == .user }
         #expect(mine.contains { $0.attachments == [photo] })
     }
+#endif
 }
 
 private final class LockedBox<Value>: @unchecked Sendable {

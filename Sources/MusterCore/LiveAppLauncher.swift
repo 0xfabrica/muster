@@ -1,5 +1,7 @@
-import AppKit
 import Foundation
+#if os(macOS)
+import AppKit
+#endif
 
 /// Verified installed macOS application catalog and `NSWorkspace` launcher for Muster Live
 /// (Spec 0005, ADR 0060). Uses ONLY public `NSWorkspace`, `FileManager` and `Bundle` APIs —
@@ -46,6 +48,7 @@ public enum LiveAppLaunchOutcome: Equatable, Sendable {
     case failed(reason: String)
 }
 
+#if os(macOS)
 /// Deterministic, offline-testable installed-app resolver supporting localized Spanish and English names.
 public enum InstalledAppCatalog {
     /// Well-known bilingual macOS system app aliases mapped to verified Apple bundle identifiers.
@@ -141,6 +144,7 @@ public enum InstalledAppCatalog {
         return names
     }
 }
+#endif
 
 // MARK: Launcher protocol & production NSWorkspace implementation
 
@@ -166,6 +170,7 @@ public extension LiveAppLaunching {
     }
 }
 
+#if os(macOS)
 /// Real macOS app discovery and activation via documented `NSWorkspace`, `FileManager` and `Bundle`
 /// APIs. Never touches Spotlight, Finder, shell, AppleScript, or arbitrary file paths.
 public final class WorkspaceAppLauncher: LiveAppLaunching, @unchecked Sendable {
@@ -572,3 +577,4 @@ public final class WorkspaceAppLauncher: LiveAppLaunching, @unchecked Sendable {
         return names
     }
 }
+#endif

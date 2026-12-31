@@ -141,7 +141,7 @@ struct MusterMCPBridgeTests {
         return (status, json)
     }
 
-    @Test func authenticatesListsToolsAndExecutesMemoryAndHandoffOverLoopback() async throws {
+    @Test(.needsAMac) func authenticatesListsToolsAndExecutesMemoryAndHandoffOverLoopback() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         try store.save(AppState.demo())
         let fleetProvider = ScriptedProvider(text: "2 invoices still open.\nOutcome: done")

@@ -22,3 +22,6 @@ and later launches start clean.
 
 The harness does not try to find out itself whether the step finished. It cannot know what a
 command did, and the teammate has the tools to look (`read_git`, `read_file`, a job's output).
+
+**A server asks first (2026-12-30).** Its workspace remembers each step, so after a restart the server finds out how it ended and tells the
+teammate. When nobody can say, the work does not go on by itself (ADR 0078).

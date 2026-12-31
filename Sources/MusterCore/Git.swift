@@ -21,7 +21,7 @@ public enum Git {
         }
     }
 
-    public enum View: String, CaseIterable, Sendable {
+    public enum View: String, CaseIterable, Codable, Sendable {
         case status, diff, log, show, branches
     }
 

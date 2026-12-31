@@ -12,7 +12,7 @@ struct ApprovalRestartTests {
         try #require(model.messages(for: agent.id).last { $0.activity?.status == .waiting })
     }
 
-    @Test func anApprovedCommandSurvivesQuitAndRunsOnceUnderItsOldCard() async throws {
+    @Test(.needsAMac) func anApprovedCommandSurvivesQuitAndRunsOnceUnderItsOldCard() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         try store.save(AppState.initial())
         let first = ScriptedProvider([
@@ -139,7 +139,7 @@ struct ApprovalRestartTests {
         return (after, agent.id, card)
     }
 
-    @Test func aYesGivenWhileTheTeammateAnswersSomethingElseIsKeptForAfter() async throws {
+    @Test(.needsAMac) func aYesGivenWhileTheTeammateAnswersSomethingElseIsKeptForAfter() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let busy = GatedProvider(answer: "Hello.")
         let then = ScriptedProvider([
@@ -171,7 +171,7 @@ struct ApprovalRestartTests {
         #expect(try store.load()?.migrated().conversation(for: agentID).cutOff == nil)
     }
 
-    @Test func queuedYesSurvivesASecondQuitAndIsConsumedBeforeExecution() async throws {
+    @Test(.needsAMac) func queuedYesSurvivesASecondQuitAndIsConsumedBeforeExecution() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let busy = GatedProvider(answer: "Hello.")
         let (model, agentID, card) = try await relaunched(busy)

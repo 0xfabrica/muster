@@ -130,6 +130,17 @@ public final class AppModel {
     public internal(set) var connectorTools: [UUID: [MCPTool]] = [:]
 
     @ObservationIgnored let store: StateStore
+    /// Whether a person sits in front (ADR 0078).
+    @ObservationIgnored let host: EngineHost
+    @ObservationIgnored var journalStamps = JournalStamps(nil)
+    /// On a server, teammates whose last step nobody can tell about yet: they do nothing more until it is known.
+    @ObservationIgnored var haltedAgents: Set<UUID> = []
+    /// Those whose work was left open that way, and not by a restart.
+    @ObservationIgnored var cutOffHere: Set<UUID> = []
+    /// Ended server jobs whose result was just read via `job_output`/`job_kill` in the active round.
+    @ObservationIgnored var jobOutputRead: [UUID: Set<UUID>] = [:]
+    /// Server runs whose end could not yet be written to disk, retried once storage recovers.
+    @ObservationIgnored var pendingRunCloses: Set<UUID> = []
     /// Saves off the main thread, a burst of changes at a time.
     @ObservationIgnored private(set) lazy var writer = StateWriter(store: store) { [weak self] error in
         Task { @MainActor in
@@ -453,6 +464,32 @@ public final class AppModel {
     @ObservationIgnored var computerModes: [UUID: ComputerMode] = [:]
     @ObservationIgnored var roomRuns: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored let readWeb: WebReading
+    /// What carries out file, git and command tools on this Mac. Tests hand in one that counts.
+    @ObservationIgnored var makeLocalExecutor: (Workspace, _ fullAccess: Bool) -> any WorkspaceExecutor = {
+        LocalWorkspaceExecutor(space: $0, fullAccess: $1)
+    }
+    /// Stands in for the connections to remote workspaces. Tests hand in one that counts.
+    @ObservationIgnored var remoteExecutor: ((RemoteDestination) -> (any WorkspaceExecutor)?)?
+    /// The remote workspaces the person connected in this run of Muster, by id (ADR 0077).
+    @ObservationIgnored var remoteSessions: [UUID: RemoteSession] = [:]
+    /// The attempt to connect that counts, by workspace. One that ends after another took its place, or
+    /// after the person closed it, changes nothing.
+    @ObservationIgnored var remoteAttempts: [UUID: UUID] = [:]
+    public internal(set) var remoteStatuses: [UUID: RemoteStatus] = [:]
+    /// How long a yes counts for a step in a remote workspace.
+    @ObservationIgnored var remoteApprovalLifetime: TimeInterval = 600
+    @ObservationIgnored var remoteRestores: [UUID: Task<Void, Never>] = [:]
+    /// A yes to a remote step was asked for outside its chat: the app brings that chat to the front.
+    @ObservationIgnored public var onReview: ((_ agentID: UUID) -> Void)?
+    /// Why a remote workspace's key could not be deleted, by workspace, until it is.
+    public internal(set) var remoteKeyProblems: [UUID: String] = [:]
+    /// How a request reaches a remote workspace, and how its server's key is read. Tests hand in theirs.
+    /// On a server, what is worth a line in its log: which thing, and how it stands.
+    @ObservationIgnored var onServerEvent: ((_ event: String, _ fields: [String: String]) -> Void)?
+    /// On a server, how each workspace is reached: they are beside it, not over SSH.
+    @ObservationIgnored var reachWorkspace: ((RemoteWorkspace) -> (any RemoteTransport)?)?
+    @ObservationIgnored var makeRemoteTransport: (OpenSSHTransport) -> any RemoteTransport = { $0 }
+    @ObservationIgnored var scanRemoteHostKey: @Sendable (RemoteEndpoint) async throws -> RemoteHostKey = OpenSSHTransport.scan
     @ObservationIgnored let fetchGitHubPR: GitHubPR.Fetching
     @ObservationIgnored let fetchGitHubPRStatus: GitHubPR.StatusFetching
     /// Session-only scroll place per teammate or room (message id at top, or pinned to end).
@@ -497,6 +534,7 @@ public final class AppModel {
     var photoVersion = 0
 
     public init(
+        host: EngineHost = .mac,
         store: StateStore = .standard(),
         secrets: any SecretStore = KeychainSecretStore(),
         makeProvider: @escaping ProviderFactory = { config, key in
@@ -539,6 +577,7 @@ public final class AppModel {
         fetchGitHubPRStatus: @escaping GitHubPR.StatusFetching = GitHubPR.fetchStatus,
         xFetch: @escaping HTTPFetch = XAPI.fetch
     ) {
+        self.host = host
         self.sendMail = sendMail
         self.xFetch = xFetch
         self.fetchGitHubPR = fetchGitHubPR
@@ -590,7 +629,9 @@ public final class AppModel {
             if remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
         }
         do {
-            stored = try store.load()?.migrated() ?? .initial(localBrains: firstLaunchBrains)
+            let saved = try store.load()
+            if host == .server { journalStamps = JournalStamps(saved) }
+            stored = saved?.migrated() ?? .initial(localBrains: firstLaunchBrains)
         } catch {
             // A file that does not read is set aside, never overwritten, and the newest daily
             // copy that reads opens instead, so the crew comes back and keeps saving.
@@ -982,7 +1023,22 @@ public final class AppModel {
         let wasLocked = LocalBrain(providerID: before.providerID)?.requiresFullAccess == true
         let wasBeating = before.heartbeat != nil
         state.agents[index] = agent
-        if before.providerID != agent.providerID || before.model != agent.model {
+        // Where it works changes through `setDestination` alone; the copy may be from before.
+        state.agents[index].destination = before.destination
+        // Nor can a copy from before the last move or change of access give back what was taken: it
+        // may only take more away.
+        if agent.accessRevision != before.accessRevision {
+            state.agents[index].fullAccess = agent.fullAccess && before.fullAccess
+            state.agents[index].trustsWeb = agent.trustsWeb && before.trustsWeb
+            // Restoring a brain that requires full access would grant it again below (ADR 0034).
+            if !wasLocked, LocalBrain(providerID: agent.providerID)?.requiresFullAccess == true {
+                state.agents[index].providerID = before.providerID
+                state.agents[index].model = before.model
+                state.agents[index].reasoningEffort = before.reasoningEffort
+            }
+        }
+        state.agents[index].accessRevision = before.accessRevision
+        if before.providerID != state.agents[index].providerID || before.model != state.agents[index].model {
             contextAnchor[agent.id] = nil
         }
         // Switched on now: the first beat comes a rhythm from now.
@@ -998,6 +1054,9 @@ public final class AppModel {
             state.agents[index].fullAccess = false
             state.agents[index].trustsWeb = false
         }
+        if state.agents[index].fullAccess != before.fullAccess || state.agents[index].trustsWeb != before.trustsWeb {
+            state.agents[index].accessRevision += 1
+        }
         save()
     }
 
@@ -1009,6 +1068,8 @@ public final class AppModel {
         var copy = rest.agents[index]
         copy.id = UUID()
         copy.name += " copy"
+        // A remote workspace has one teammate. The copy is nowhere, which is not this Mac either.
+        if copy.destination.remote != nil { copy.destination = .undecided }
         copy.scratchpad = []
         copy.tint = Agent.nextTint(after: rest.agents)
         copy.look = Look(matching: copy.tint)
@@ -1220,7 +1281,19 @@ public final class AppModel {
         extraContext: String? = nil
     ) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let files = references.filter { if case .file = $0 { true } else { false } }
+        var references = references
+        var files = references.filter { if case .file = $0 { true } else { false } }
+        // Files here stay here: the message goes without them, and the chat says so.
+        if !files.isEmpty, !worksOnThisMac(agentID) {
+            let names = files.compactMap { if case let .file(_, path) = $0 { (path as NSString).lastPathComponent } else { nil } }
+            append(ChatMessage(
+                role: .assistant, content: "\(DestinationError.localFiles.localizedDescription) Not sent: \(names.joined(separator: ", ")).",
+                createdAt: clock(), isError: true
+            ), to: agentID)
+            references.removeAll { files.contains($0) }
+            files = []
+            save()
+        }
         // A picture on its own is a message too.
         guard !text.isEmpty || !files.isEmpty, agent(agentID) != nil else { return }
 
@@ -1301,6 +1374,7 @@ public final class AppModel {
         if pttToken != nil, pttTargetAgentID == agentID { cancelPushToTalk() }
         steering[agentID] = nil
         runs[agentID]?.cancel()
+        remoteRestores[agentID]?.cancel()
         for handoff in backgroundHandoffs.values
         where handoff.askerID == agentID || handoff.targetID == agentID {
             handoff.task.cancel()
@@ -1423,8 +1497,10 @@ public final class AppModel {
 
     // MARK: Workspace tools and approvals
 
-    /// The teammate's project folder when it has one, otherwise its own folder.
-    public func workspace(for agentID: UUID) -> Workspace {
+    /// The teammate's project folder when it has one, otherwise its own folder. Nil when it does
+    /// not work on this Mac: there is no local folder that stands for a remote one.
+    public func localWorkspace(for agentID: UUID) -> Workspace? {
+        guard worksOnThisMac(agentID) else { return nil }
         if let project = agent(agentID)?.projectURL { return Workspace(root: project) }
         return Workspace(root: Workspace.folder(for: agentID, under: store.fileURL.deletingLastPathComponent()))
     }
@@ -1469,6 +1545,7 @@ public final class AppModel {
         guard let id = agent.backupProviderID, let config = provider(id) else { return nil }
         let model = (agent.backupModel ?? "").isEmpty ? config.defaultModel : agent.backupModel!
         guard id != agent.providerID || model != agent.model else { return nil }
+        guard DestinationPolicy.allows(brain: id, on: agent.destination) else { return nil }
         if config.requiresKey, apiKey(for: id).isEmpty { return nil }
         if id == ChatGPTPlan.providerID, rest.chatGPT?.isSignedIn != true { return nil }
         return (config, model)
@@ -1623,7 +1700,7 @@ public final class AppModel {
     /// A step's card that runs without asking.
     @discardableResult
     func addCard(_ activity: Activity, to agentID: UUID) -> ChatMessage {
-        let card = ChatMessage(role: .assistant, content: "", activity: activity)
+        let card = ChatMessage(role: .assistant, content: "", createdAt: clock(), activity: activity)
         append(card, to: agentID)
         return card
     }
@@ -1631,11 +1708,11 @@ public final class AppModel {
     /// Shows a step's card in the teammate's chat. A step that asks waits on its card for the
     /// person's OK, saved first so the card outlives a quit (ADR 0064); nil means they said no,
     /// and the card says so.
-    func showCard(_ activity: Activity, to agentID: UUID, asking: Bool) async -> ChatMessage? {
+    func showCard(_ activity: Activity, to agentID: UUID, asking: Bool, step: PreparedStep? = nil) async -> ChatMessage? {
         // After a relaunch the person has already answered this exact call's card. Reuse it
         // instead of asking twice; a different call still shows its own card.
         if asking, let approved = restartedApproval[agentID] {
-            if let call = activeToolCall[agentID], approved.approves(call),
+            if let call = activeToolCall[agentID], approved.approves(call), whyItDoesNotStand(approved) == nil,
                let card = message(approved.id, in: agentID) {
                 restartedApproval[agentID] = nil
                 updateMessage(approved.id, in: agentID) { $0.activity?.status = .running }
@@ -1647,14 +1724,42 @@ public final class AppModel {
         var activity = activity
         activity.status = asking ? .waiting : .running
         if asking { activity.asked = true }
-        let card = addCard(activity, to: agentID)
-        guard asking else { return card }
-        if let call = activeToolCall[agentID], activeToolDepth[agentID] == 0 {
-            state.pendingApprovals.append(PendingApprovalRecord(
-                id: card.id, agentID: agentID, call: call, createdAt: clock()
-            ))
+        let card: ChatMessage
+        if isServer, asking {
+            do {
+                card = try commit {
+                    let added = addCard(activity, to: agentID)
+                    if let step, let call = activeToolCall[agentID], activeToolDepth[agentID] == 0 {
+                        var record = PendingApprovalRecord(
+                            id: added.id, agentID: agentID, call: call, createdAt: clock(),
+                            destination: agent(agentID)?.destination ?? .local, folder: folderHere(of: agentID)
+                        )
+                        record.step = step
+                        state.pendingApprovals.append(record)
+                    }
+                    return added
+                }
+            } catch {
+                // What cannot be written down did not happen (ADR 0078): never expose an unsaved waiting card.
+                haltedAgents.insert(agentID)
+                return nil
+            }
+            if let remote = activity.remote { expire(card.id, after: remote.expiresAt.timeIntervalSince(clock())) }
+        } else {
+            card = addCard(activity, to: agentID)
+            guard asking else { return card }
+            if let remote = activity.remote { expire(card.id, after: remote.expiresAt.timeIntervalSince(clock())) }
+            // On a Mac one in a remote workspace is for a connection, which does not outlive a quit either (ADR
+            // 0077). A server keeps the step itself, and does exactly that when the yes comes (ADR 0078).
+            if activity.remote == nil, let call = activeToolCall[agentID], activeToolDepth[agentID] == 0 {
+                let record = PendingApprovalRecord(
+                    id: card.id, agentID: agentID, call: call, createdAt: clock(),
+                    destination: agent(agentID)?.destination ?? .local, folder: folderHere(of: agentID)
+                )
+                state.pendingApprovals.append(record)
+            }
+            saveBeforeItIsSeen()
         }
-        save()
         guard await requestApproval(for: card.id, agentID: agentID) else {
             updateMessage(card.id, in: agentID) { $0.activity?.status = .denied }
             state.pendingApprovals.removeAll { $0.id == card.id }
@@ -1682,6 +1787,11 @@ public final class AppModel {
         guard let index = state.pendingApprovals.firstIndex(where: { $0.id == messageID && $0.queuedAt == nil })
         else { return }
         var pending = state.pendingApprovals.remove(at: index)
+        if approve, let reason = whyItDoesNotStand(pending) {
+            settle(pending.id, of: pending.agentID, .failed, output: reason)
+            save()
+            return
+        }
         if approve && isStreaming(pending.agentID) {
             pending.queuedAt = clock()
             state.pendingApprovals.append(pending)
@@ -1714,6 +1824,11 @@ public final class AppModel {
                 settleUnused(pending)
                 return
             }
+        }
+        if approve, let reason = whyItDoesNotStand(pending) {
+            settle(pending.id, of: pending.agentID, .failed, output: reason)
+            save()
+            return
         }
         if approve {
             restartedApproval[pending.agentID] = pending
@@ -1851,6 +1966,42 @@ public final class AppModel {
         activeToolCall[agentID] = nil
         activeToolDepth[agentID] = nil
         activeRoutineRun[agentID] = nil
+        // Work that stopped over a step in doubt has not ended. It goes on, or is blocked, once that is looked into.
+        let halted = haltedAgents.remove(agentID) != nil
+        if isServer {
+            let before = (state, journalStamps)
+            let wasOpen = openRun(of: agentID) != nil
+            if halted {
+                cutOffHere.insert(agentID)
+            } else if wasOpen {
+                closeRun(of: agentID, announce: false)
+            }
+            if pttAwaitingCompletionAgentID == agentID {
+                pttAwaitingCompletionAgentID = nil
+                lastPushToTalkTiming?.modelCompletedAt = clock()
+            }
+            endDesktopSession(for: agentID, clearMode: true, dismissOverlay: false)
+            state.updateConversation(for: agentID) { conversation in
+                conversation.messages.removeAll { $0.role == .assistant && $0.isBlank }
+            }
+            jobOutputRead.removeValue(forKey: agentID)
+            do {
+                try saveNow()
+                pendingRunCloses.remove(agentID)
+                if !halted, wasOpen, let run = rest.server?.runs.last(where: { $0.agentID == agentID }) {
+                    onServerEvent?("run", ["run": run.id.uuidString, "teammate": agentID.uuidString, "status": run.status.rawValue])
+                }
+            } catch {
+                // The end of the work could not be written down, so it is not told as done yet (ADR 0078).
+                (state, journalStamps) = before
+                saveFailed(error)
+                if !halted, wasOpen { pendingRunCloses.insert(agentID) } else { save() }
+            }
+            streamingAgentIDs.remove(agentID)
+            continueAfterRestart(agentID)
+            return
+        }
+        if halted { cutOffHere.insert(agentID) } else { closeRun(of: agentID) }
         if pttAwaitingCompletionAgentID == agentID {
             pttAwaitingCompletionAgentID = nil
             lastPushToTalkTiming?.modelCompletedAt = clock()
@@ -1863,14 +2014,23 @@ public final class AppModel {
         state.updateConversation(for: agentID) { conversation in
             conversation.messages.removeAll { $0.role == .assistant && $0.isBlank }
         }
-        save()
+        saveBeforeItIsSeen()
         continueAfterRestart(agentID)
     }
 
     /// Keeps the state: written off the main thread a moment later, with whatever else changed.
     func save() {
         guard loadError == nil else { return }
+        if isServer { journalStamps.note(&state, at: clock()) }
         writer.write(state, at: clock())
+    }
+
+    /// What went wrong before is over.
+    func saveWorked() { if saveError != nil { saveError = nil } }
+
+    func saveFailed(_ error: Error) {
+        saveError = "Could not save: \(error.localizedDescription)"
+        diagnostics.record(.storage, saveError ?? "", at: clock())
     }
 
     /// Writes any save still waiting, before returning: when Muster quits, and in tests that read

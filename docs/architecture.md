@@ -14,7 +14,9 @@ in [the ADRs](adr). This page says where to look.
 | `MusterUI` | Every view, and `Theme.swift`, the only place for colors, type, sizes and curves. | `MusterCore` |
 | `Muster` | Scenes, menus and the app delegate. Nothing else. | `MusterUI`, `MusterCore` |
 | `MusterSnapshot` | Renders the real UI with `AppState.demo` to a PNG, for review. | `MusterUI`, `MusterCore` |
-| `MusterCoreTests` | Swift Testing, against `MusterCore` only. | `MusterCore` |
+| `MusterServer` | The command line of Muster Server (ADR 0078). macOS and Linux. | `MusterCore` |
+| `MusterCoreTests` | Swift Testing, against `MusterCore` only. Those that do not need a Mac run on Linux too. | `MusterCore` |
+| `MusterServerTests` | The server: restarts, answers, copies, routines, jobs and secrets. macOS and Linux. | `MusterCore` |
 | `MusterUITests` | Swift Testing, for what needs AppKit itself (Drive's own events). | `MusterCore`, `MusterUI` |
 
 Imports run one way: the app knows the views, the views know the core, the core knows neither.
@@ -39,6 +41,9 @@ handoffs (`runTools`, `runTool`, `performTool`, `askTeammate`) live in
 |---|---|---|
 | `AppModel+Instructions` | The person, the voice guide, and the instructions read before every answer | 0033 |
 | `AppModel+Workspace` | File and command tools, saved output, git, what a teammate made | 0006, 0015, 0033 |
+| `AppModel+Destinations` | Remote workspaces, where each teammate works, and what runs its workspace tools | 0075 |
+| `AppModel+RemoteConnections` | Setting up the way in to a remote workspace: server, fingerprint and key | 0076 |
+| `AppModel+RemoteSteps` | Connecting, and a teammate's steps in a remote workspace: shown, approved, taken once, asked about and put back | 0077 |
 | `AppModel+Answer` | Builds prompts, streams replies, retries and continues a teammate's answer | 0014, 0033, 0037, 0039 |
 | `AppModel+ToolExecution` | Orders tool calls, records their timeline spans, and runs teammate handoffs | 0004, 0006, 0040 |
 | `AppModel+Context` | Each request measured against its brain's window; clearing and summarising | 0039 |
@@ -71,13 +76,30 @@ handoffs (`runTools`, `runTool`, `performTool`, `askTeammate`) live in
 Plain types sit beside them, one subject a file: `Models.swift` (teammates, messages, the state),
 `ChatProvider.swift` (one protocol for every brain, ADR 0002), `GeminiTools.swift` (Muster's tools
 for Gemini plan, over a private loopback MCP server, ADR 0070), `Daytona.swift` (documented Daytona
-control-plane and toolbox REST client), `Tools.swift` (the workspace fence),
+control-plane and toolbox REST client), `Tools.swift` (the workspace fence), `Destination.swift` (this Mac or a remote workspace),
+`WorkspaceExecutor.swift` (files, git and commands behind one interface), `DestinationPolicy.swift`
+(what may run away from this Mac; every tool is in [destinations.md](destinations.md)),
+`RemoteSession.swift` (an open connection: works steps out, takes them once and asks about them),
+`RemoteConnection.swift` (the protocol a remote workspace speaks), `UnifiedDiff.swift` (a change shown whole), `OpenSSHTransport.swift` (reaching it
+with macOS's `ssh`), `RemoteIdentity.swift` (its keys and address; the far side is `remote/`, and
+[remote-workspaces.md](remote-workspaces.md) says how to set one up),
 `Timeline.swift`, `ConversationHistory.swift` (finding messages that left the window),
 `Scratchpad.swift` (a teammate's durable notes), `PendingApprovalRecord.swift` (an approval that
 outlives a quit), `BackgroundHandoff.swift` (a teammate that keeps working after its asker's
 turn), `ComputerUseModel.swift` (the screen brain a teammate can hand work to), `StorageReport.swift`, `CrewImport.swift`, `AppModel+BrainChoices.swift` (the models offered under a name),
 `RoomAddress.swift` (who a message in a room is for, ADR 0005), and so on. Each starts with a line
 saying what it is.
+
+## The engine on Linux
+
+`MusterCore` is one target everywhere. A framework of Apple's is used behind `#if os(macOS)`, and `Linux/Adapters.swift` has what
+the engine gets instead: the same names, saying no. `Linux/Networking.swift` gives `URLSession` the streaming it lacks there.
+A new use of an Apple framework outside a fence breaks the Linux build, which is how the line is kept.
+
+Muster Server is in `Server/`: `MusterServer.swift` (starting, keeping connected, its owner's commands), `AppModel+Server.swift`
+(runs, cards and restarts), `ServerJobs.swift`, `ServerRecord.swift` (what it saves, and the journal of what changed),
+`ServerFile.swift` (opening, copies and restore), `ServerConfiguration.swift`, `ServerControl.swift` (the private socket and the log),
+`UnixSocket.swift` and `DurableFile.swift`. How to run one is in [muster-server.md](muster-server.md).
 
 ## One answer
 
@@ -100,6 +122,7 @@ saying what it is.
 
 | What | Where |
 |---|---|
+| Everything Muster Server keeps | `state.json` in its data folder, with runs, waiting steps, jobs and events in it (`ServerRecord`) |
 | Teammates, chats, rooms, routines, settings, usage | `~/Library/Application Support/Muster/state.json` (`StateStore`), with a daily copy in `Backups/` |
 | Keys, tokens, passwords, cards, address lines, the calendar feed's path | The Keychain, never `state.json` or logs: keys and tokens in one item, the vault's in one each (ADR 0072) |
 | A teammate's own files and attachments | `Workspaces/<teammate id>/`, or the project folder the person picked |
@@ -121,7 +144,9 @@ Settings ▸ Storage shows all of it by size and clears what can go.
 3. Route its name in `performTool` to a function in the domain's file.
 4. If it reaches outside the teammate's folder, it opens with `showCard(..., asking: true)` and
    returns `saidNo` (or its own refusal) when the person says no. It ends with `settle`.
-5. Test it through `AppModel.offline` with a `ScriptedProvider` that calls it, as the tests do.
+5. Add it to [destinations.md](destinations.md). It is refused in a remote workspace unless
+   `DestinationPolicy` allows it, and a test fails until it has a row.
+6. Test it through `AppModel.offline` with a `ScriptedProvider` that calls it, as the tests do.
 
 Daytona is an explicit remote-computer lane. `daytona_computer` never resolves a local Workspace
 path; it can list, provision, run a remote command, or delete only computers assigned to the calling
@@ -174,7 +199,7 @@ Daytona publishes a supported create API.
   0040 rare tools, 0041 undo, 0046 timeline, 0062 searching earlier messages, 0063 the loop
   guard, 0064 approvals that outlive a quit, 0065 background handoffs, 0066 searching the rooms
   a teammate is in, 0067 scratchpads, 0068 the computer-use model, 0069 routine webhooks, 0072 the shared Keychain item, 0073 pictures.
-- **Fences**: 0006 sandbox and approvals, 0024 each step in another app asks, 0025 the person takes
+- **Fences**: 0006 sandbox and approvals, 0075 where a step acts, 0076 the way to a remote workspace, 0077 steps there, 0078 Muster Server, 0024 each step in another app asks, 0025 the person takes
   over for secrets, 0026, 0031 and 0035 the vault.
 - **Brains**: 0020 ChatGPT plan, 0034 the person's own coding agents, 0043 plans and balances, 0044
   Codex, 0070 Gemini plan through Antigravity CLI.

@@ -67,7 +67,7 @@ extension AppModel {
             resolveShipPR(pending.messageID, of: agentID, approve: approve)
             return true
         }
-        resolveApproval(pending.messageID, approve: approve)
+        answerApproval(pending.messageID, of: agentID, approve: approve)
         return true
     }
 
@@ -320,6 +320,7 @@ extension AppModel {
     /// Matches `ActivityCard`'s primary button title so the menu bar, shortcuts, and chat card agree.
     private static func approvalLabel(for activity: Activity) -> String {
         if activity.kind == .handOver { return "I’m done" }
+        if activity.remote != nil { return "Review" }
         if activity.kind == .cloudComputer {
             let subject = activity.subject.lowercased()
             if subject.hasPrefix("create") { return "Create" }

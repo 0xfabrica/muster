@@ -1,9 +1,14 @@
 import Foundation
+#if os(macOS)
 import Security
+#endif
 
 /// The whole app state in one JSON file. Good enough until conversations get big.
 public struct StateStore: Sendable {
     public let fileURL: URL
+    /// Waits until the disk has it, and lets only this user read it. A server has to know what it promised after
+    /// the power goes.
+    public var isDurable = false
 
     public init(fileURL: URL) {
         self.fileURL = fileURL
@@ -32,7 +37,12 @@ public struct StateStore: Sendable {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(state).write(to: fileURL, options: .atomic)
+        try write(encoder.encode(state), to: fileURL)
+    }
+
+    private func write(_ data: Data, to file: URL) throws {
+        guard isDurable else { return try data.write(to: file, options: .atomic) }
+        try DurableFile.write(data, to: file)
     }
 
     // MARK: Backups
@@ -50,7 +60,7 @@ public struct StateStore: Sendable {
         guard !FileManager.default.fileExists(atPath: copy.path) else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(state).write(to: copy, options: .atomic)
+        try write(encoder.encode(state), to: copy)
         let copies = try backups()
         for old in copies.dropFirst(Self.keptBackups) { try? FileManager.default.removeItem(at: old) }
     }

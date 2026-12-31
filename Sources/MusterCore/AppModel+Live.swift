@@ -43,6 +43,11 @@ extension AppModel {
         locale: Locale = .current
     ) {
         guard let agent = agent(agentID) else { return }
+        guard agent.destination.isLocal else {
+            append(ChatMessage(role: .assistant, content: Self.screenAway(agent), isError: true), to: agentID)
+            save()
+            return
+        }
 
         if rest.computerUse, desktopMode != nil || permissions.allowFullLiveDrive,
            let issue = desktopBrainIssue(for: agent) {

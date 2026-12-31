@@ -15,3 +15,7 @@ forward from now. A teammate that missed twelve hourly sweeps does one sweep, no
 
 Teammates create routines themselves with `schedule_routine` when asked for something recurring. The
 person can add, edit, pause, run or delete them in the routines panel.
+
+**A server runs its own (2026-12-30).** Muster Server has the keys, the state and a card that waits for a yes, so what ruled out a
+runner without a window does not hold there (ADR 0078). A routine belongs to one place, a Mac or one server
+(`Routine.owner`), and only that place runs it. On a server its owner sets them; a teammate there cannot yet.

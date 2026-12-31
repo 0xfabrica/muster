@@ -1,5 +1,7 @@
-import CryptoKit
 import Foundation
+#if os(macOS)
+import CryptoKit
+#endif
 
 /// One HTTP exchange; injected so tests can play a server.
 public typealias HTTPFetch = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)

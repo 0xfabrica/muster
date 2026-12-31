@@ -182,7 +182,7 @@ struct OAuthTests {
 
 @Suite("Loopback")
 struct LoopbackTests {
-    @Test func theBrowsersReturnIsCaughtOnceAndAnswered() async throws {
+    @Test(.needsAMac) func theBrowsersReturnIsCaughtOnceAndAnswered() async throws {
         let receiver = try await LoopbackReceiver.start()
         #expect(receiver.redirect.host == "127.0.0.1")
         #expect(receiver.redirect.path == "/callback")
@@ -198,7 +198,7 @@ struct LoopbackTests {
         #expect(callback.query == "code=abc&state=xyz")
     }
 
-    @Test func nobodyComingBackTimesOut() async throws {
+    @Test(.needsAMac) func nobodyComingBackTimesOut() async throws {
         let receiver = try await LoopbackReceiver.start()
         await #expect(throws: OAuthError.timedOut) { try await receiver.waitForCallback(timeout: 0.3) }
     }
@@ -218,7 +218,7 @@ struct SignedInConnectorTests {
         Task { _ = try? await URLSession.shared.data(from: back.url!) }
     }
 
-    @Test func connectingStoresTokensInTheKeychainAndSendsThemAsBearer() async throws {
+    @Test(.needsAMac) func connectingStoresTokensInTheKeychainAndSendsThemAsBearer() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let server = FakeAuthServer()
         let secrets = MemorySecrets()
@@ -265,7 +265,7 @@ struct SignedInConnectorTests {
         #expect(secrets.values.keys.allSatisfy { !$0.contains(stripe.id.uuidString) })
     }
 
-    @Test func aDeniedSignInLeavesTheConnectorDisconnected() async throws {
+    @Test(.needsAMac) func aDeniedSignInLeavesTheConnectorDisconnected() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let server = FakeAuthServer()
         var state = AppState.initial()

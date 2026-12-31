@@ -1,6 +1,8 @@
-import CryptoKit
 import Foundation
+#if os(macOS)
+import CryptoKit
 import Security
+#endif
 
 /// A teammate on the person's own ChatGPT plan, through Sign in with ChatGPT.
 /// Documented at developers.openai.com/siwc/token-sharing-open-source. Tokens never sit in state.json.
@@ -615,6 +617,7 @@ public enum ChatGPTJWT {
         guard let subject = payload["sub"] as? String, !subject.isEmpty else {
             throw ChatGPTPlanError.identity("it names no account")
         }
+        #if os(macOS)
         let key = try publicKey(header: header, jwks: jwks)
         let signing = Data((parts[0] + "." + parts[1]).utf8)
         let signature = try base64URL(String(parts[2]))
@@ -626,6 +629,10 @@ public enum ChatGPTJWT {
         let rawPlan = (authClaim?["chatgpt_plan_type"] as? String) ?? (payload["chatgpt_plan_type"] as? String)
         let planTier = rawPlan.flatMap(ChatGPTPlan.PlanTier.init(claim:))
         return Claims(subject: subject, email: payload["email"] as? String, planTier: planTier)
+        #else
+        // Nobody signs in here: a server has its own key. A token it cannot check is not believed.
+        throw ChatGPTPlanError.identity("signing in needs a Mac")
+        #endif
     }
 
     private static func audienceMatches(_ value: Any?, _ audience: String) -> Bool {
@@ -645,6 +652,7 @@ public enum ChatGPTJWT {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
+#if os(macOS)
     private static func publicKey(header: [String: Any], jwks: Data) throws -> SecKey {
         guard let kid = header["kid"] as? String,
               let json = try? JSONSerialization.jsonObject(with: jwks) as? [String: Any],
@@ -664,6 +672,7 @@ public enum ChatGPTJWT {
         }
         return key
     }
+#endif
 
     /// PKCS#1 RSAPublicKey, which is what SecKeyCreateWithData expects for an RSA public key.
     static func pkcs1(modulus: Data, exponent: Data) -> Data {

@@ -13,7 +13,7 @@ struct NowDoingTests {
         #expect(Activity(kind: .web, subject: "https://app.example.com/dashboard", status: .running).present == "Reading app.example.com")
     }
 
-    @Test func theLineFollowsTheStepThatWaitsThenTheWrapUp() async throws {
+    @Test(.needsAMac) func theLineFollowsTheStepThatWaitsThenTheWrapUp() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let provider = ScriptedProvider([
             [call("run_command", #"{"command":"ls","reason":"See the files"}"#)],
@@ -40,7 +40,7 @@ struct NowDoingTests {
 struct FullAccessTests {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 
-    @Test func aCommandRunsWithoutAskingAndTheMarkLeavesTheBody() async throws {
+    @Test(.needsAMac) func aCommandRunsWithoutAskingAndTheMarkLeavesTheBody() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let provider = ScriptedProvider([
             [call("run_command", #"{"command":"echo hola","reason":"Say hi"}"#)],

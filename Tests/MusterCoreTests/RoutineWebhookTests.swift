@@ -9,7 +9,7 @@ struct RoutineWebhookTests {
     var store: StateStore { StateStore(fileURL: directory.appendingPathComponent("state.json")) }
     let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
 
-    @Test func aWebhookRunsTheRoutineNowWithItsPayloadAsUntrustedContext() async throws {
+    @Test(.needsAMac) func aWebhookRunsTheRoutineNowWithItsPayloadAsUntrustedContext() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         try store.save(AppState.initial())
         let provider = ScriptedProvider(text: "Reported the overdue invoice.")
@@ -54,7 +54,7 @@ struct RoutineWebhookTests {
         #expect(model.receiveWebhook(method: "POST", path: "/hook/\(token)", body: "").status == 404)
     }
 
-    @Test func unknownTokensAndPausedRoutinesDoNotRun() async throws {
+    @Test(.needsAMac) func unknownTokensAndPausedRoutinesDoNotRun() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         try store.save(AppState.initial())
         let provider = ScriptedProvider(text: "Should not run.")
@@ -82,7 +82,7 @@ struct RoutineWebhookTests {
         await model.setRoutineWebhook(false, for: routine.id)
     }
 
-    @Test func theLoopbackListenerAnswersANormalPost() async throws {
+    @Test(.needsAMac) func theLoopbackListenerAnswersANormalPost() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         try store.save(AppState.initial())
         let provider = ScriptedProvider(text: "Done.")
@@ -111,7 +111,7 @@ struct RoutineWebhookTests {
         await model.setRoutineWebhook(false, for: routine.id)
     }
 
-    @Test func switchingOneWebhookOffAndOnLeavesATakenPort() async throws {
+    @Test(.needsAMac) func switchingOneWebhookOffAndOnLeavesATakenPort() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let taken = try await WebhookServer.start(port: 0) { _, _, _ in WebhookReply(status: 404, text: "") }
         defer { taken.stop() }

@@ -1,0 +1,30 @@
+{
+  "owner": "Marta",
+  "data": "/var/lib/muster",
+  "control": "/run/muster-server/control.sock",
+  "approvalHours": 24,
+  "provider": {
+    "name": "OpenAI",
+    "url": "https://api.openai.com/v1",
+    "model": "the-model-you-use",
+    "keyFile": "/run/secrets/provider-key"
+  },
+  "workspaces": [
+    {
+      "id": "00000000-0000-4000-8000-00000000000A",
+      "name": "Build box",
+      "root": "/workspace",
+      "socket": "/run/workspace/workspace.sock"
+    }
+  ],
+  "teammates": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000AD",
+      "name": "Ada",
+      "role": "Keeps the build green",
+      "instructions": "Answer briefly. Run the tests before you say that something works.",
+      "workspace": "00000000-0000-4000-8000-00000000000A",
+      "reads": "ask"
+    }
+  ]
+}

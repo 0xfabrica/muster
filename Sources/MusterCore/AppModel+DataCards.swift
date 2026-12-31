@@ -133,7 +133,8 @@ extension AppModel {
             guard body.count <= 20_000 else { return "That write-up is too long to save in one document." }
             let path = WorkDocument.fileName(for: title)
             do {
-                _ = try workspace(for: agent.id).write(path, "# \(title)\n\n\(body)\n")
+                guard let space = localWorkspace(for: agent.id) else { throw DestinationError.localFiles }
+                _ = try space.write(path, "# \(title)\n\n\(body)\n")
             } catch {
                 return "Could not save it: \(error.localizedDescription)"
             }
@@ -159,6 +160,6 @@ extension AppModel {
     /// Where a saved write-up is, so the card can reveal it.
     public func documentFile(_ messageID: UUID, agentID: UUID) -> URL? {
         guard let path = message(messageID, in: agentID)?.document?.path else { return nil }
-        return try? workspace(for: agentID).resolve(path)
+        return try? localWorkspace(for: agentID)?.resolve(path)
     }
 }

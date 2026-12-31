@@ -179,11 +179,11 @@ private struct MenuBarRow: View {
                 HStack(spacing: 6) {
                     Spacer(minLength: 0)
                     Button(card.denyLabel) {
-                        model.resolveApproval(card.messageID, approve: false)
+                        model.answerApproval(card.messageID, of: agent.id, approve: false)
                     }
                     .buttonStyle(.pill)
                     Button(card.approveLabel) {
-                        model.resolveApproval(card.messageID, approve: true)
+                        model.answerApproval(card.messageID, of: agent.id, approve: true)
                     }
                     .buttonStyle(MenuBarApprovePillStyle())
                 }

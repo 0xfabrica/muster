@@ -249,6 +249,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         model.shutdownConnectors()
         model.shutdownJobs()
         model.shutdownMCPBridge()
+        // Hanging up is what stops a step in a remote workspace, and no key stays in an agent.
+        OpenSSHConnections.endAll()
         // The last changes are on disk before the process goes.
         model.flushSave()
     }
@@ -298,6 +300,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 Self.notify(title: "\(name) · \(routine.title)", body: written, agentID: routine.agentID)
             }
             // Named by a teammate while looking elsewhere: say so, and a click goes there.
+            // A remote step is approved on its own card: this brings the chat that has it.
+            model.onReview = { [weak self] _ in self?.showMainWindow() }
             model.onMentioned = { [weak model] agent, roomID, text in
                 guard !NSApp.isActive else { return }
                 let place = roomID.flatMap { model?.room($0)?.name }

@@ -1,6 +1,8 @@
-import AVFoundation
 import Foundation
+#if os(macOS)
+import AVFoundation
 import Speech
+#endif
 
 /// Talking with a teammate out loud (ADR 0042): Muster listens until the person pauses, sends what
 /// it heard as a message, says the answer, and listens again. Turns, not a stream: the words land
@@ -150,6 +152,7 @@ public struct SpeechTurnState: Equatable, Sendable {
     }
 }
 
+#if os(macOS)
 /// The Mac's own speech recognition, on the device when it can be: the microphone through
 /// `AVAudioEngine`, words through `SFSpeechRecognizer`, and a turn ends after a short pause or
 /// when `finish()` flushes the partial transcript on push-to-talk release.
@@ -363,3 +366,4 @@ public final class SpeechListener: CallListening, @unchecked Sendable {
         }
     }
 }
+#endif

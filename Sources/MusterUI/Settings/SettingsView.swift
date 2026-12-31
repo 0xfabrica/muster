@@ -1,7 +1,7 @@
 import SwiftUI
 
 public struct SettingsView: View {
-    public enum Tab: String, Hashable { case general, profile, brains, usage, storage, connectors, macApps, google, mail, x, vault, chatApps, memory, daytona }
+    public enum Tab: String, Hashable { case general, profile, brains, usage, storage, connectors, macApps, google, mail, x, vault, chatApps, memory, daytona, remote }
     /// The tab the window opens on; the profile sets it before opening Settings.
     @AppStorage(SettingsView.tabKey) private var storedTab: Tab = .general
     /// A fixed tab for snapshots, which must not read or write the defaults.
@@ -53,6 +53,7 @@ public struct SettingsView: View {
         (.chatApps, "Chat apps", "bubble.left.and.bubble.right", "telegram slack bot pair"),
         (.memory, "Memory", "bookmark", "shared facts crew remembers"),
         (.daytona, "Cloud computers", "cloud", "daytona linux macOS sandboxes virtual machines gpu pricing"),
+        (.remote, "Remote workspaces", "server.rack", "ssh linux server vps folder key fingerprint"),
     ]
 
     private var shown: [(tab: Tab, title: String, symbol: String, words: String)] {
@@ -160,6 +161,7 @@ public struct SettingsView: View {
         case .chatApps: ChatAppsSettings()
         case .memory: CrewMemorySettings()
         case .daytona: DaytonaSettings()
+        case .remote: RemoteSettings()
         }
     }
 }
@@ -214,6 +216,8 @@ private struct SettingsListRow: View {
                 Text(title)
                     .font(Theme.settingTitle)
                     .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 10)
